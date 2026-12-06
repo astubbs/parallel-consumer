@@ -488,7 +488,8 @@ public class ProcessingShard<K, V> {
                 // made before another worker completed the record could still win. onQueueingForExecution() now
                 // evaluates the whole decision and claims from the state it evaluated. Do not reintroduce a guard
                 // in front of it.
-                if (workContainer.onQueueingForExecution()) {
+                boolean tookWork = workContainer.onQueueingForExecution();
+                if (tookWork) {
                     log.trace("Taking {} as work", workContainer);
 
                     // Release this container's selection claim here, at the moment it stops being selectable -
@@ -503,10 +504,15 @@ public class ProcessingShard<K, V> {
                 }
 
                 if (isOrderRestricted()) {
-                    // can't take any more work from this shard, due to ordering restrictions
-                    // processing blocked on this shard, continue to next shard
-                    log.trace("Processing by {}, so have cannot get more messages on this ({}) shardEntry.", this.options.getOrdering(), getKey());
-                    break;
+                    // Under KEY ordering with singleKeyBatches enabled, a single key-shard may supply up to one
+                    // batch (<= batchSize) of consecutive available records so they run sequentially on one worker;
+                    // stop immediately if a record cannot be claimed so later offsets are never dispatched ahead of it.
+                    if (!isSameKeyBatchingInKeyOrder() || !tookWork || workTaken.size() >= options.getBatchSize()) {
+                        // can't take any more work from this shard, due to ordering restrictions
+                        // processing blocked on this shard, continue to next shard
+                        log.trace("Processing by {}, so have cannot get more messages on this ({}) shardEntry.", this.options.getOrdering(), getKey());
+                        break;
+                    }
                 }
             } else {
                 // break, assuming all work in this shard, is for the same ShardKey, which is always on the same
@@ -604,6 +610,12 @@ public class ProcessingShard<K, V> {
 
     private boolean isOrderRestricted() {
         return options.getOrdering() != UNORDERED;
+    }
+
+    private boolean isSameKeyBatchingInKeyOrder() {
+        return options.getOrdering() == ProcessingOrder.KEY
+                && options.isSingleKeyBatches()
+                && options.isUsingBatching();
     }
 
     // check if the work container is stale

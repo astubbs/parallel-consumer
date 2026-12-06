@@ -511,6 +511,22 @@ public class ParallelConsumerOptions<K, V> {
     private final Integer batchSize = 1;
 
     /**
+     * When {@code true} and batching is enabled ({@link #batchSize} {@code > 1}), restricts each batch to contain only
+     * records sharing the same Kafka record key (compared via
+     * {@link bz.stub.parallelconsumer.state.ShardKey.KeyWithEquals}).
+     * <p>
+     * Useful for account- or tenant-scoped batch sinks (for example per-account database batch inserts) where every
+     * record in a batch must share one key. Under {@link ProcessingOrder#KEY}, consecutive queued records for a key
+     * are grouped up to {@link #batchSize} into a single batch while preserving key order; under
+     * {@link ProcessingOrder#UNORDERED}, eligible records are grouped by key before partitioning into batches.
+     * Effective batch sizes are bounded by the queued records available per key.
+     * <p>
+     * Defaults to {@code false} (batches may span multiple keys).
+     */
+    @Builder.Default
+    private final boolean singleKeyBatches = false;
+
+    /**
      * Configure the amount of delay a record experiences, before a warning is logged.
      */
     @Builder.Default

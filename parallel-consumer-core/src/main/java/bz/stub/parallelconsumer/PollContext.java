@@ -43,12 +43,12 @@ import static bz.stub.parallelconsumer.internal.Documentation.getLinkHtmlToDocSe
 @EqualsAndHashCode
 public class PollContext<K, V> implements Iterable<RecordContext<K, V>> {
 
-    protected Map<TopicPartition, Set<RecordContextInternal<K, V>>> records = new HashMap<>();
+    protected Map<TopicPartition, Set<RecordContextInternal<K, V>>> records = new LinkedHashMap<>();
 
     PollContext(List<WorkContainer<K, V>> workContainers) {
         for (var wc : workContainers) {
             TopicPartition topicPartition = wc.getTopicPartition();
-            var recordSet = records.computeIfAbsent(topicPartition, ignore -> new HashSet<>());
+            var recordSet = records.computeIfAbsent(topicPartition, ignore -> new LinkedHashSet<>());
             recordSet.add(new RecordContextInternal<>(wc));
         }
     }
@@ -195,7 +195,9 @@ public class PollContext<K, V> implements Iterable<RecordContext<K, V>> {
                 .collect(Collectors.toMap(Map.Entry::getKey,
                                 set -> set.getValue().stream()
                                         .map(RecordContextInternal::getRecordContext)
-                                        .collect(Collectors.toSet())
+                                        .collect(Collectors.toCollection(LinkedHashSet::new)),
+                                (a, b) -> a,
+                                LinkedHashMap::new
                         )
                 );
     }
