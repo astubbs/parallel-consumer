@@ -137,8 +137,24 @@ public abstract class BrokerIntegrationTest<K, V> {
         }
     }
 
+    /**
+     * Confluent Platform 8 is Apache Kafka 4, which removed ZooKeeper: its broker image refuses to start without
+     * KRaft settings ({@code environment variable "KAFKA_PROCESS_ROLES" is not set}). Older images keep the
+     * ZooKeeper mode this suite has always run them in, so the 3.x lanes are unchanged.
+     */
+    static boolean requiresKraft(String cpImage) {
+        try {
+            String tag = cpImage.substring(cpImage.lastIndexOf(':') + 1);
+            return Integer.parseInt(tag.split("\\.")[0]) >= 8;
+        } catch (NumberFormatException | IndexOutOfBoundsException e) {
+            log.warn("Could not parse the Confluent Platform version of '{}', assuming a ZooKeeper-mode broker", cpImage, e);
+            return false;
+        }
+    }
+
     public static KafkaContainer createKafkaContainer(String logSegmentSize) {
-        KafkaContainer base = new KafkaContainer(DockerImageName.parse(deriveCpKafkaImage()))
+        String cpImage = deriveCpKafkaImage();
+        KafkaContainer base = new KafkaContainer(DockerImageName.parse(cpImage))
                 .withEnv("KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR", "1") //transaction.state.log.replication.factor
                 .withEnv("KAFKA_TRANSACTION_STATE_LOG_MIN_ISR", "1") //transaction.state.log.min.isr
                 .withEnv("KAFKA_TRANSACTION_STATE_LOG_NUM_PARTITIONS", "1") //transaction.state.log.num.partitions
@@ -150,6 +166,10 @@ public abstract class BrokerIntegrationTest<K, V> {
 
         if (StringUtils.isNotBlank(logSegmentSize)) {
             base = base.withEnv("KAFKA_LOG_SEGMENT_BYTES", logSegmentSize);
+        }
+
+        if (requiresKraft(cpImage)) {
+            base = base.withKraft();
         }
 
         return base;
