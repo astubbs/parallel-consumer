@@ -4,11 +4,11 @@ package bz.stub.parallelconsumer.offsets;
  * Copyright (C) 2020-2022 Confluent, Inc.
  * Modifications Copyright (C) 2026 Antony Stubbs and contributors
  */
+import bz.stub.parallelconsumer.internal.utils.ByteBufferInputStream;
 import com.github.luben.zstd.ZstdInputStream;
 import com.github.luben.zstd.ZstdOutputStream;
 import lombok.SneakyThrows;
 import lombok.experimental.UtilityClass;
-import bz.stub.parallelconsumer.internal.utils.ByteBufferInputStream;
 import lombok.extern.slf4j.Slf4j;
 import org.xerial.snappy.SnappyInputStream;
 import org.xerial.snappy.SnappyOutputStream;
