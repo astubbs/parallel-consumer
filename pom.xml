@@ -651,7 +651,7 @@
             <dependency>
                 <groupId>com.google.guava</groupId>
                 <artifactId>guava</artifactId>
-                <version>33.7.2-jre</version>
+                <version>33.8.0-jre</version>
             </dependency>
             <!-- jspecify is pinned only to converge it. guava 33.7.x depends on 1.0.1 and reactor-core
                  3.8.7 on 1.0.0, and RequireUpperBoundDeps fails parallel-consumer-reactor on the
