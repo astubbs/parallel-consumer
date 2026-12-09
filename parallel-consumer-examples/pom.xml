@@ -53,7 +53,7 @@
              CVE-2026-91777 - two pairs this repo held as dated TEMPORARY exclusions in the root pom
              until each shipped. 2.18.12 is for CVE-2026-110879, CVE-2026-89407 and CVE-2026-89425.
 
-             RETIRE WHEN: kafka-streams ships Jackson 2.18.10 or newer. 3.9.2 is the last 3.9.x, and
+             RETIRE WHEN: kafka-streams ships Jackson 2.18.12 or newer. 3.9.2 is the last 3.9.x, and
              4.x is behind the Java 11 baseline move. -->
         <jackson.examples.version>2.18.12</jackson.examples.version>
     </properties>
