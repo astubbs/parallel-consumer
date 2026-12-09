@@ -15,7 +15,6 @@ import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.lang3.StringUtils;
 import org.apache.kafka.clients.admin.CreateTopicsResult;
 import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.clients.consumer.Consumer;
@@ -78,7 +77,7 @@ public abstract class BrokerIntegrationTest<K, V> {
      * https://www.testcontainers.org/test_framework_integration/manual_lifecycle_control/#singleton-containers
      * https://github.com/testcontainers/testcontainers-java/pull/1781
      */
-    public static KafkaContainer kafkaContainer = createKafkaContainer(null);
+    public static KafkaContainer kafkaContainer = createKafkaContainer();
 
     /**
      * Derives the Confluent Platform version from the Apache Kafka client version so that
@@ -152,21 +151,15 @@ public abstract class BrokerIntegrationTest<K, V> {
         }
     }
 
-    public static KafkaContainer createKafkaContainer(String logSegmentSize) {
+    public static KafkaContainer createKafkaContainer() {
         String cpImage = deriveCpKafkaImage();
         KafkaContainer base = new KafkaContainer(DockerImageName.parse(cpImage))
                 .withEnv("KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR", "1") //transaction.state.log.replication.factor
                 .withEnv("KAFKA_TRANSACTION_STATE_LOG_MIN_ISR", "1") //transaction.state.log.min.isr
                 .withEnv("KAFKA_TRANSACTION_STATE_LOG_NUM_PARTITIONS", "1") //transaction.state.log.num.partitions
-                //todo need to customise this for this test
-                // default produce batch size is - must be at least higher than it: 16KB
                 // try to speed up initial consumer group formation
                 .withEnv("KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS", "500") // group.initial.rebalance.delay.ms default: 3000
                 .withReuse(true);
-
-        if (StringUtils.isNotBlank(logSegmentSize)) {
-            base = base.withEnv("KAFKA_LOG_SEGMENT_BYTES", logSegmentSize);
-        }
 
         if (requiresKraft(cpImage)) {
             base = base.withKraft();
@@ -197,7 +190,7 @@ public abstract class BrokerIntegrationTest<K, V> {
             kcu.close();
         }
         kafkaContainer.stop();
-        kafkaContainer = createKafkaContainer(null);
+        kafkaContainer = createKafkaContainer();
         kafkaContainer.start();
         kcu = new KafkaClientUtils(kafkaContainer);
         kcu.open();
