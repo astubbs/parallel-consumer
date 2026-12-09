@@ -90,7 +90,7 @@ section, post the account as a comment, one mirror at a time, shown to the owner
   ([`core-189-batch-failure-granularity.md`](core-189-batch-failure-granularity.md)).
 - [x] astubbs#181 - never names the mechanism, a kafka-clients SASL callback - **done 2026-09-18, mirror closed, confluentinc#862 told.**
   ([`deps-181-java-24-compatibility.md`](deps-181-java-24-compatibility.md)).
-- [ ] astubbs#178 - "not reproducible by inspection" is too broad; the chaos-suite reasoning is stale - the rebalance route is fixed in astubbs#517; posts held until it merges
+- [ ] astubbs#178 - "not reproducible by inspection" is too broad; the chaos-suite reasoning is stale - the fix for the rebalance route is open as astubbs#517; posts held until it merges
   ([`core-178-key-order-across-a-rebalance.md`](core-178-key-order-across-a-rebalance.md)).
 - [x] astubbs#175 - credits the wrong PR; omits the close-path failure - **done 2026-09-18**, Fork status replaced with the strand table and the soak rerun; astubbs#44's stale attribution of 809 and 833 to astubbs#100 corrected the same day.
   ([`upstream-175-sporadic-commit-timeouts.md`](upstream-175-sporadic-commit-timeouts.md)).
