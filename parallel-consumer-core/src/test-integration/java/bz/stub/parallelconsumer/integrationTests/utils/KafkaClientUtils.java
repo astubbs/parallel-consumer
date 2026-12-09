@@ -421,43 +421,7 @@ public class KafkaClientUtils implements AutoCloseable {
             }
             // topic already exists — idempotent create, fine
         }
-        awaitLeaders(newTopics);
         return result;
-    }
-
-    /**
-     * Block until every partition of the given topics reports a leader.
-     * <p>
-     * {@code createTopics} completing means the controller accepted the topic, not that a broker leads its
-     * partitions yet. On a ZooKeeper-mode broker the gap never showed. On a KRaft broker (Kafka 4) a produce
-     * issued tens of milliseconds after the create was answered {@code NOT_LEADER_OR_FOLLOWER}, and the
-     * idempotent producer then looped on {@code OUT_OF_ORDER_SEQUENCE_NUMBER} until its batches expired at
-     * {@code delivery.timeout.ms} - a test's setup failing two minutes in, before anything under test ran.
-     * This is readiness, not leniency: nothing a test asserts is relaxed by it.
-     */
-    private void awaitLeaders(List<NewTopic> newTopics) {
-        List<String> names = newTopics.stream().map(NewTopic::name).collect(java.util.stream.Collectors.toList());
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TOPIC_CREATE_TIMEOUT_SECONDS);
-        Throwable last = null;
-        while (System.nanoTime() < deadline) {
-            try {
-                boolean allLed = getAdmin().describeTopics(names).allTopicNames()
-                        .get(TOPIC_CREATE_TIMEOUT_SECONDS, TimeUnit.SECONDS).values().stream()
-                        .flatMap(description -> description.partitions().stream())
-                        .allMatch(partition -> partition.leader() != null && !partition.leader().isEmpty());
-                if (allLed) {
-                    return;
-                }
-                Thread.sleep(50);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException(e);
-            } catch (ExecutionException | TimeoutException e) {
-                last = e; // a topic the metadata has not reached yet answers UnknownTopicOrPartition: keep polling
-            }
-        }
-        throw new RuntimeException("Timed out after " + TOPIC_CREATE_TIMEOUT_SECONDS
-                + "s waiting for every partition of " + names + " to have a leader", last);
     }
 
     public List<String> produceMessages(String topicName, long numberToSend) throws InterruptedException, ExecutionException {
