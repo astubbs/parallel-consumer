@@ -45,16 +45,17 @@
              inherited only by the example modules, so vertx cannot see it either way. Each module
              still declares its own dependency; only the number is shared.
 
-             WHY 2.18.10, AND WHY 2.18.9 IS THE FLOOR. kafka-streams 3.9.2 drags in 2.16.2, which is
+             WHY 2.18.12, AND WHY 2.18.9 IS THE FLOOR. kafka-streams 3.9.2 drags in 2.16.2, which is
              vulnerable to CVE-2026-54512, 54513, 54514, 54515 and 59888. CVE-2026-59889 was
              introduced in 2.18.0 and only fixed in 2.18.9, so anything from 2.18.0 to 2.18.8 would
              trade one advisory for another. 2.18.10 additionally carries the fixes for
-             CVE-2026-68497 and CVE-2026-19032, which this repo held as dated TEMPORARY exclusions
-             in the root pom until it shipped.
+             CVE-2026-68497 and CVE-2026-19032, and 2.18.11 those for CVE-2026-91776 and
+             CVE-2026-91777 - two pairs this repo held as dated TEMPORARY exclusions in the root pom
+             until each shipped. 2.18.12 is for CVE-2026-110879, CVE-2026-89407 and CVE-2026-89425.
 
-             RETIRE WHEN: kafka-streams ships Jackson 2.18.10 or newer. 3.9.2 is the last 3.9.x, and
+             RETIRE WHEN: kafka-streams ships Jackson 2.18.12 or newer. 3.9.2 is the last 3.9.x, and
              4.x is behind the Java 11 baseline move. -->
-        <jackson.examples.version>2.18.10</jackson.examples.version>
+        <jackson.examples.version>2.18.12</jackson.examples.version>
     </properties>
 
     <build>
