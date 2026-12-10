@@ -564,16 +564,47 @@ jobs:
           flags: ${{ matrix.suite }}
           token: ${{ secrets.CODECOV_TOKEN }}
 
-  # Experimental Kafka 4.x compatibility check. Non-blocking.
-  # DISABLED pending the Kafka 4.x migration work: the experimental 4.x build currently fails and just adds
-  # a red X of noise to every PR (it is continue-on-error, so it never gated merges). Re-enable by restoring
-  # the `if: github.event_name == 'pull_request'` condition below when the Kafka 4 work starts. See docs/inflight/ci-disabled-jobs-and-runner-load.md.
+  # Kafka 4.x compatibility check: the unit and integration suites, compiled and run against kafka-clients 4.x
+  # and a Kafka 4 broker. Non-blocking (continue-on-error) while it settles; promote it to required checks
+  # once it has a green record - that is a master-ruleset edit plus deleting `continue-on-error` below.
+  #
+  # THREE JOBS, MIRRORING THE 3.9 LANES IN THE `test` MATRIX ABOVE, and through the same two scripts - so
+  # the 4.x lanes select exactly the tests the 3.9 lanes do and cannot drift from them. It used to be one
+  # job running `bin/ci-build.sh` end to end, which took about 38 minutes against the 3.9 lanes' 7: the
+  # same tests, unsharded and unforked. The integration split and forkCount=4 are the `test` matrix's
+  # measured choices; its comments own the reasoning, and a change there should be mirrored here.
+  # Chaos, performance and Lincheck are deliberately NOT mirrored: this lane answers "does it compile and
+  # behave on 4.x", and the repo is on a 20-concurrent-job cap that the sharded suites already queue behind.
+  #
+  # ON since astubbs#539. It was off (`if: false`) because the 4.x build did not compile, and that is exactly
+  # how astubbs#539 shipped: users already run the 3.9-built jar on kafka-clients 4.x, and 0.6.0.0 died on 4.4.0
+  # with NoClassDefFoundError because main code used two Kafka-internal classes 4.4 had moved. The test code
+  # had the same problem (MockProducer's 3-arg constructor, AppInfoParser, CompressionType), now migrated
+  # to forms that compile against 3.9 and 4.x alike.
+  #
+  # A PINNED version, not a range: a range resolves to whatever Kafka released last and changes this lane's
+  # answer under an unchanged tree. Bump it per Kafka release. The Jackson override exists because the
+  # examples pin Jackson for kafka-streams 3.9 (see jackson.examples.version in the examples parent), and
+  # kafka-streams 4.4 depends on 2.21.7, which the upper-bound enforcer rule rightly refuses to downgrade.
   test-kafka-compat:
-    if: false # was: github.event_name == 'pull_request' — re-enable when Kafka 4.x work begins
+    if: github.event_name == 'pull_request'
     needs: prepare-deps
-    name: "compat: kafka 4.x (experimental)"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: "compat: kafka 4.x - Unit Tests"
+            cmd: "bin/ci-unit-test.sh"
+            timeout: 15
+          - name: "compat: kafka 4.x - Integration Tests (heavy)"
+            cmd: "INTEGRATION_SHARD=heavy bin/ci-integration-test.sh -DforkCount=4 -DreuseForks=true"
+            timeout: 60
+          - name: "compat: kafka 4.x - Integration Tests"
+            cmd: "INTEGRATION_SHARD=rest bin/ci-integration-test.sh -DforkCount=4 -DreuseForks=true"
+            timeout: 60
+    name: "${{ matrix.name }}"
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.timeout }}
     continue-on-error: true
     steps:
       - uses: actions/checkout@v6
@@ -589,11 +620,8 @@ jobs:
           restore-keys: |
             setup-java-Linux-x64-maven-
       - name: Build and Test (Kafka 4.x)
-        run: bin/ci-build.sh '[3.9.1,5)'
+        run: ${{ matrix.cmd }} -Dkafka.version=4.4.0 -Djackson.examples.version=2.21.7
       # Same inert-`**` fix as the `test` matrix upload, whose step comment carries the reasoning.
-      # This job is `if: false` today, so nothing here is exercised - which is precisely why it is
-      # fixed now: re-enabling it for the Kafka 4.x work would otherwise reintroduce the defect
-      # under a flag nobody is watching.
       - name: Collect jacoco report files for Codecov
         if: always()
         id: coverage

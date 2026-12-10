@@ -15,7 +15,6 @@ import bz.stub.parallelconsumer.PollContext;
 import bz.stub.parallelconsumer.integrationTests.BrokerIntegrationTest;
 import bz.stub.parallelconsumer.integrationTests.utils.KafkaClientUtils;
 import bz.stub.parallelconsumer.integrationTests.utils.KafkaClientUtils.GroupOption;
-import lombok.NonNull;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.exception.ExceptionUtils;
@@ -35,7 +34,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.testcontainers.containers.KafkaContainer;
 import pl.tlinkowski.unij.api.UniMaps;
 import pl.tlinkowski.unij.api.UniSets;
 
@@ -88,7 +86,8 @@ class PartitionStateCommittedOffsetIT extends BrokerIntegrationTest<String, Stri
      */
     @Test
     void compactedTopic() {
-        try (KafkaContainer compactingBroker = setupCompactingKafkaBroker();) {
+        setupCompactedTopic();
+        {
 
             var TO_PRODUCE = this.TO_PRODUCE / 10; // local override, produce less
 
@@ -153,22 +152,18 @@ class PartitionStateCommittedOffsetIT extends BrokerIntegrationTest<String, Stri
     }
 
     /**
-     * Set up our extra special compacting broker
+     * A fresh topic, configured to compact aggressively, on the shared broker.
+     * <p>
+     * This used to start a second broker with 40KB log segments, and nothing ever connected to it: every client in
+     * this class comes from {@link #getKcu()}, which is bound to the shared broker. Compaction happened anyway, on
+     * the shared broker, because {@code max.compaction.lag.ms=1} on the topic forces the active segment to roll -
+     * confirmed by reading the partition back after the trigger (13 tombstone targets, none still readable, with
+     * the clients' bootstrap address being the shared broker's and not the second one's). The unused broker only
+     * became visible when Kafka 4 raised the minimum {@code log.segment.bytes} to 1MB and it stopped starting.
      */
-    @NonNull
-    private KafkaContainer setupCompactingKafkaBroker() {
-        KafkaContainer compactingBroker = null;
-        {
-            // set up new broker
-            compactingBroker = BrokerIntegrationTest.createKafkaContainer("40000");
-            compactingBroker.start();
-
-            setup();
-        }
-
+    private void setupCompactedTopic() {
+        setup();
         setupCompactedEnvironment();
-
-        return compactingBroker;
     }
 
     private List<PollContext<String, String>> runPcUntilOffset(int offset) {
@@ -439,15 +434,8 @@ class PartitionStateCommittedOffsetIT extends BrokerIntegrationTest<String, Stri
     @ParameterizedTest
     void committedOffsetRemoved(OffsetResetStrategy offsetResetPolicy) {
         this.offsetResetStrategy = offsetResetPolicy;
-        try (
-                KafkaContainer compactingKafkaBroker = setupCompactingKafkaBroker();
-                KafkaClientUtils clientUtils = new KafkaClientUtils(compactingKafkaBroker);
-        ) {
-            log.debug("Compacting broker started {}", compactingKafkaBroker.getBootstrapServers());
-
-            clientUtils.setOffsetResetPolicy(offsetResetPolicy);
-            clientUtils.open();
-
+        setupCompactedTopic();
+        {
             if (offsetResetPolicy.equals(NONE)) {
                 // no reset policy, so we set initial offset to zero, to avoid crash on startup - see startup test
                 var consumer = getKcu().getConsumer();
@@ -461,7 +449,6 @@ class PartitionStateCommittedOffsetIT extends BrokerIntegrationTest<String, Stri
             var producedCount = produceMessages(TO_PRODUCE).size();
 
             final int END_OFFSET = 50;
-            var groupId = clientUtils.getGroupId();
             runPcUntilOffset(offsetResetPolicy, END_OFFSET, END_OFFSET, UniSets.of(), GroupOption.REUSE_GROUP);
 
             // REGRESSION GUARD - deliberately makes this test exercise the case that used to break it.
@@ -498,7 +485,6 @@ class PartitionStateCommittedOffsetIT extends BrokerIntegrationTest<String, Stri
                 case NONE -> -1; // will crash / fail fast
             };
 
-            clientUtils.setGroupId(groupId);
             runPcCheckStartIs(EXPECTED_RESET_OFFSET, producedCount);
         }
     }
