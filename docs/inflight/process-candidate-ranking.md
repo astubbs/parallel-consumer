@@ -12,7 +12,7 @@ issue itself. astubbs#161 answered and closed; astubbs#181 closed on the kafka-c
 rationale with astubbs#128 carrying the CI proof; astubbs#163 answered, held open for the fluent API
 (astubbs#502) rather than closed as a duplicate; astubbs#189 answered with default-on jitter as the
 first rung; astubbs#241 rewritten and relabelled `feature`; astubbs#173 closed as by-design, no
-revocation grace period; astubbs#178 ruled a violation, its fix open as astubbs#517. The posting list
+revocation grace period; astubbs#178 ruled a violation and fixed in astubbs#517. The posting list
 and what the release still owes is
 [`upstream-v6-release-responses.md`](upstream-v6-release-responses.md). The version of this
 section that carried the ranking: `git show 2e6f13ef1:docs/inflight/process-candidate-ranking.md`.

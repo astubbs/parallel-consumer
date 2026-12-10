@@ -90,8 +90,8 @@ section, post the account as a comment, one mirror at a time, shown to the owner
   ([`core-189-batch-failure-granularity.md`](core-189-batch-failure-granularity.md)).
 - [x] astubbs#181 - never names the mechanism, a kafka-clients SASL callback - **done 2026-09-18, mirror closed, confluentinc#862 told.**
   ([`deps-181-java-24-compatibility.md`](deps-181-java-24-compatibility.md)).
-- [ ] astubbs#178 - "not reproducible by inspection" is too broad; the chaos-suite reasoning is stale - the fix for the rebalance route is open as astubbs#517; posts held until it merges
-  ([`core-178-key-order-across-a-rebalance.md`](core-178-key-order-across-a-rebalance.md)).
+- [ ] astubbs#178 - "not reproducible by inspection" is too broad; the chaos-suite reasoning is stale - the rebalance route is fixed in astubbs#517, which has merged; the response is drafted and not yet posted
+  ([`issue-response-178.md`](issue-response-178.md)).
 - [x] astubbs#175 - credits the wrong PR; omits the close-path failure - **done 2026-09-18**, Fork status replaced with the strand table and the soak rerun; astubbs#44's stale attribution of 809 and 833 to astubbs#100 corrected the same day.
   ([`upstream-175-sporadic-commit-timeouts.md`](upstream-175-sporadic-commit-timeouts.md)).
 - [x] astubbs#173 - contradicts the README on the transactional guarantee - **done 2026-09-18.**
@@ -124,6 +124,6 @@ obligation it was one pass at.
 - [`release-0.6.0.0.md`](release-0.6.0.0.md), "Do at release", was the sweep's plan; it ran.
 - [`upstream-coverage-completeness.md`](upstream-coverage-completeness.md) owns the standing obligation this note is one pass at.
 - `upstream-tell-809-833-the-hang-is-fixed.md` carried the three tellings for the commit-timeout pair; all three done 2026-09-18, and it retired into [`docs/solutions/logic-errors/the-only-producer-of-commit-responses-died-so-every-waiter-reported-a-timeout-2026-09-18.md`](../solutions/logic-errors/the-only-producer-of-commit-responses-died-so-every-waiter-reported-a-timeout-2026-09-18.md).
-- The per-issue notes named beside each box above hold the drafted text and the verification behind it; the astubbs#178 draft is `issue-response-178.md` on the astubbs#517 branch.
+- The per-issue notes named beside each box above hold the drafted text and the verification behind it; the astubbs#178 draft is [`issue-response-178.md`](issue-response-178.md).
 
 Delete this note when every box is ticked; nothing in it outlives the posts.
