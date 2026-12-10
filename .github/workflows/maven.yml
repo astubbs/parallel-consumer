@@ -564,8 +564,17 @@ jobs:
           flags: ${{ matrix.suite }}
           token: ${{ secrets.CODECOV_TOKEN }}
 
-  # Kafka 4.x compatibility check: the whole build and suite, compiled and run against kafka-clients 4.x.
-  # Non-blocking (continue-on-error) while it settles; promote it to a required check once it has a record.
+  # Kafka 4.x compatibility check: the unit and integration suites, compiled and run against kafka-clients 4.x
+  # and a Kafka 4 broker. Non-blocking (continue-on-error) while it settles; promote it to required checks
+  # once it has a green record - that is a master-ruleset edit plus deleting `continue-on-error` below.
+  #
+  # THREE JOBS, MIRRORING THE 3.9 LANES IN THE `test` MATRIX ABOVE, and through the same two scripts - so
+  # the 4.x lanes select exactly the tests the 3.9 lanes do and cannot drift from them. It used to be one
+  # job running `bin/ci-build.sh` end to end, which took about 38 minutes against the 3.9 lanes' 7: the
+  # same tests, unsharded and unforked. The integration split and forkCount=4 are the `test` matrix's
+  # measured choices; its comments own the reasoning, and a change there should be mirrored here.
+  # Chaos, performance and Lincheck are deliberately NOT mirrored: this lane answers "does it compile and
+  # behave on 4.x", and the repo is on a 20-concurrent-job cap that the sharded suites already queue behind.
   #
   # ON since astubbs#539. It was off (`if: false`) because the 4.x build did not compile, and that is exactly
   # how astubbs#539 shipped: users already run the 3.9-built jar on kafka-clients 4.x, and 0.6.0.0 died on 4.4.0
@@ -580,9 +589,22 @@ jobs:
   test-kafka-compat:
     if: github.event_name == 'pull_request'
     needs: prepare-deps
-    name: "compat: kafka 4.x (experimental)"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: "compat: kafka 4.x - Unit Tests"
+            cmd: "bin/ci-unit-test.sh"
+            timeout: 15
+          - name: "compat: kafka 4.x - Integration Tests (heavy)"
+            cmd: "INTEGRATION_SHARD=heavy bin/ci-integration-test.sh -DforkCount=4 -DreuseForks=true"
+            timeout: 60
+          - name: "compat: kafka 4.x - Integration Tests"
+            cmd: "INTEGRATION_SHARD=rest bin/ci-integration-test.sh -DforkCount=4 -DreuseForks=true"
+            timeout: 60
+    name: "${{ matrix.name }}"
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.timeout }}
     continue-on-error: true
     steps:
       - uses: actions/checkout@v6
@@ -598,7 +620,7 @@ jobs:
           restore-keys: |
             setup-java-Linux-x64-maven-
       - name: Build and Test (Kafka 4.x)
-        run: bin/ci-build.sh 4.4.0 -Djackson.examples.version=2.21.7
+        run: ${{ matrix.cmd }} -Dkafka.version=4.4.0 -Djackson.examples.version=2.21.7
       # Same inert-`**` fix as the `test` matrix upload, whose step comment carries the reasoning.
       - name: Collect jacoco report files for Codecov
         if: always()
