@@ -40,10 +40,12 @@ name: review gate
 # job and the ruleset silently stops being satisfied by anything - same convention, and same
 # hazard, as the job names in repo-hygiene.yml.
 #
-# THE HUMAN HALF, `review: human LGTM`, LIVES IN human-lgtm.yml, NOT HERE. It moved out so it
-# could also run on `pull_request_review` without dragging `claude-review` along: that job's bot
-# exemption would skip it on a review submitted by `claude[bot]`, and a skipped job reports
-# success to a required check. human-lgtm.yml's header has the full reasoning.
+# THE HUMAN HALF, `review: human LGTM`, LIVES IN human-lgtm.yml, NOT HERE. It moved out so that
+# human-lgtm-reask.yml can re-run it when the owner reviews, by re-running a whole run of that
+# workflow, without re-running `claude-review` along with it. human-lgtm.yml's header has the
+# reasoning. Do not add a `pull_request_review` trigger here: `claude-review`'s bot exemption
+# would skip it on a review submitted by `claude[bot]`, and a skipped job reports success to a
+# required check.
 #
 # One thing the on-demand split quietly fixes: because this file no longer invokes
 # `claude-code-action`, the action's workflow-validation guard no longer applies to it. A PR
