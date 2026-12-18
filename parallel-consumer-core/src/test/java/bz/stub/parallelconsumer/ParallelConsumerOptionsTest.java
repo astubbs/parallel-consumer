@@ -338,4 +338,18 @@ class ParallelConsumerOptionsTest {
         assertThrows(NullPointerException.class, options::validate,
                 "and validation is still where a null commit mode stops the run");
     }
+
+    @Test
+    void singleKeyBatchesDefaultsToFalseAndCanBeEnabled() {
+        var defaultOptions = optionsBuilder().build();
+        defaultOptions.validate();
+        assertThat(defaultOptions.isSingleKeyBatches()).isFalse();
+
+        var singleKeyOptions = optionsBuilder()
+                .batchSize(5)
+                .singleKeyBatches(true)
+                .build();
+        singleKeyOptions.validate();
+        assertThat(singleKeyOptions.isSingleKeyBatches()).isTrue();
+    }
 }

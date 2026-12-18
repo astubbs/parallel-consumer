@@ -48,11 +48,15 @@ public abstract class BatchTestMethods<POLL_RETURN> {
 
 
     protected void setupParallelConsumer(int targetBatchSize, int maxConcurrency, ParallelConsumerOptions.ProcessingOrder ordering) {
-        //
+        setupParallelConsumer(targetBatchSize, maxConcurrency, ordering, false);
+    }
+
+    protected void setupParallelConsumer(int targetBatchSize, int maxConcurrency, ParallelConsumerOptions.ProcessingOrder ordering, boolean singleKeyBatches) {
         ParallelConsumerOptions<Object, Object> options = ParallelConsumerOptions.builder()
                 .batchSize(targetBatchSize)
                 .ordering(ordering)
                 .maxConcurrency(maxConcurrency)
+                .singleKeyBatches(singleKeyBatches)
                 .build();
         baseTest.setupParallelConsumerInstance(options);
 
@@ -252,6 +256,109 @@ public abstract class BatchTestMethods<POLL_RETURN> {
                 .as("%s records on one key need %s batches to themselves, so ceil(%s / %s) cannot be the expectation",
                         3, 3, keys.size(), batchSizeSetting)
                 .hasSizeGreaterThanOrEqualTo(3);
+
+        assertThat(getPC().isClosedOrFailed()).isFalse();
+
+        baseTest.awaitForCommit(keys.size());
+        getPC().closeDrainFirst();
+    }
+
+    /**
+     * When {@link ParallelConsumerOptions#isSingleKeyBatches()} is enabled, no batch may contain records with more
+     * than one distinct key across {@link ProcessingOrder#UNORDERED}, {@link ProcessingOrder#KEY}, and
+     * {@link ProcessingOrder#PARTITION}. Under {@link ProcessingOrder#KEY}, multiple records for the same key may
+     * share a batch up to {@code batchSize} while strictly preserving offset order within that key.
+     */
+    @SneakyThrows
+    public void singleKeyBatchesContainsOnlySameKeyRecords(ParallelConsumerOptions.ProcessingOrder order) {
+        final int batchSizeSetting = 2;
+        final List<String> keys = UniLists.of("key-a", "key-b", "key-a", "key-c", "key-b", "key-a");
+
+        setupParallelConsumer(batchSizeSetting, ParallelConsumerOptions.DEFAULT_MAX_CONCURRENCY, order, true);
+        getPC().setTimeBetweenCommits(ofSeconds(1));
+
+        var recs = getKtu().sendRecordsWithKeys(keys);
+        List<PollContext<String, String>> batchesReceived = new CopyOnWriteArrayList<>();
+
+        simpleBatchTestPoll(batchesReceived);
+
+        waitAtMost(defaultTimeout).alias("every record delivered")
+                .failFast(() -> getPC().isClosedOrFailed())
+                .untilAsserted(() -> assertThat(batchesReceived.stream().mapToLong(PollContext::size).sum())
+                        .isEqualTo(keys.size()));
+
+        assertThat(batchesReceived)
+                .as("batch size")
+                .allSatisfy(receivedBatchEntry -> assertThat(receivedBatchEntry).hasSizeLessThanOrEqualTo(batchSizeSetting))
+                .as("all messages processed")
+                .flatExtracting(PollContext::getConsumerRecordsFlattened).hasSameElementsAs(recs);
+
+        for (var batch : batchesReceived) {
+            var distinctKeys = batch.getConsumerRecordsFlattened().stream()
+                    .map(ConsumerRecord::key)
+                    .distinct()
+                    .collect(Collectors.toList());
+            assertThat(distinctKeys)
+                    .as("each batch must contain records of exactly one key - found %s", distinctKeys)
+                    .hasSize(1);
+        }
+
+        if (order == KEY) {
+            // Verify strict ascending offset order per key across batches and within each batch
+            java.util.Map<String, List<Long>> observedOffsetsByKey = new java.util.HashMap<>();
+            for (var batch : batchesReceived) {
+                for (var rec : batch.getConsumerRecordsFlattened()) {
+                    observedOffsetsByKey.computeIfAbsent(rec.key(), ignore -> new ArrayList<>()).add(rec.offset());
+                }
+            }
+            for (var entry : observedOffsetsByKey.entrySet()) {
+                assertThat(entry.getValue())
+                        .as("offsets for key %s must remain strictly ordered", entry.getKey())
+                        .isSorted();
+            }
+        }
+
+        assertThat(getPC().isClosedOrFailed()).isFalse();
+
+        baseTest.awaitForCommit(keys.size());
+        getPC().closeDrainFirst();
+    }
+
+    /**
+     * Verifies {@link ParallelConsumerOptions#isSingleKeyBatches()} handles null record keys without failing and
+     * keeps null-keyed records separate from non-null keys.
+     */
+    @SneakyThrows
+    public void singleKeyBatchesGroupsNullKeysSafely() {
+        final int batchSizeSetting = 2;
+        final List<String> keys = java.util.Arrays.asList(null, "key-a", null, "key-a");
+
+        setupParallelConsumer(batchSizeSetting, ParallelConsumerOptions.DEFAULT_MAX_CONCURRENCY, UNORDERED, true);
+        getPC().setTimeBetweenCommits(ofSeconds(1));
+
+        var recs = getKtu().sendRecordsWithKeys(keys);
+        List<PollContext<String, String>> batchesReceived = new CopyOnWriteArrayList<>();
+
+        simpleBatchTestPoll(batchesReceived);
+
+        waitAtMost(defaultTimeout).alias("every record delivered")
+                .failFast(() -> getPC().isClosedOrFailed())
+                .untilAsserted(() -> assertThat(batchesReceived.stream().mapToLong(PollContext::size).sum())
+                        .isEqualTo(keys.size()));
+
+        assertThat(batchesReceived)
+                .flatExtracting(PollContext::getConsumerRecordsFlattened)
+                .hasSameElementsAs(recs);
+
+        for (var batch : batchesReceived) {
+            long distinctCount = batch.getConsumerRecordsFlattened().stream()
+                    .map(ConsumerRecord::key)
+                    .distinct()
+                    .count();
+            assertThat(distinctCount)
+                    .as("each batch must hold only null or only non-null keys of one value")
+                    .isEqualTo(1L);
+        }
 
         assertThat(getPC().isClosedOrFailed()).isFalse();
 

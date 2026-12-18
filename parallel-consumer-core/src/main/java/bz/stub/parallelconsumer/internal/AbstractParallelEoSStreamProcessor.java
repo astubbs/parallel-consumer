@@ -11,6 +11,7 @@ import bz.stub.parallelconsumer.internal.utils.TimeUtils;
 import bz.stub.parallelconsumer.*;
 import bz.stub.parallelconsumer.metrics.PCMetrics;
 import bz.stub.parallelconsumer.metrics.PCMetricsDef;
+import bz.stub.parallelconsumer.state.ShardKey;
 import bz.stub.parallelconsumer.state.WorkContainer;
 import bz.stub.parallelconsumer.state.WorkManager;
 import com.facebook.infer.annotation.ThreadConfined;
@@ -2014,9 +2015,11 @@ public abstract class AbstractParallelEoSStreamProcessor<K, V> implements Parall
             if (log.isDebugEnabled()) {
                 var sizes = batches.stream().map(List::size).sorted().collect(Collectors.toList());
                 log.debug("Number batches: {}, smallest {}, sizes {}", batches.size(), sizes.stream().findFirst().get(), sizes);
-                List<Integer> integerStream = sizes.stream().filter(x -> x < (int) options.getBatchSize()).collect(Collectors.toList());
-                if (integerStream.size() > 1) {
-                    log.warn("More than one batch isn't target size: {}. Input number of batches: {}", integerStream, batches.size());
+                if (!options.isSingleKeyBatches()) {
+                    List<Integer> integerStream = sizes.stream().filter(x -> x < (int) options.getBatchSize()).collect(Collectors.toList());
+                    if (integerStream.size() > 1) {
+                        log.warn("More than one batch isn't target size: {}. Input number of batches: {}", integerStream, batches.size());
+                    }
                 }
             }
 
@@ -2083,7 +2086,23 @@ public abstract class AbstractParallelEoSStreamProcessor<K, V> implements Parall
 
     private List<List<WorkContainer<K, V>>> makeBatches(List<WorkContainer<K, V>> workToProcess) {
         int maxBatchSize = options.getBatchSize();
-        return partition(workToProcess, maxBatchSize);
+        if (!options.isSingleKeyBatches()) {
+            return partition(workToProcess, maxBatchSize);
+        }
+
+        // Group eligible records by key (supporting null and array keys via KeyWithEquals) while preserving
+        // arrival order within each key so per-account/per-key batches never span multiple keys.
+        Map<ShardKey.KeyWithEquals, List<WorkContainer<K, V>>> groupedByKey = new LinkedHashMap<>();
+        for (WorkContainer<K, V> wc : workToProcess) {
+            ShardKey.KeyWithEquals key = new ShardKey.KeyWithEquals(wc.getCr().key());
+            groupedByKey.computeIfAbsent(key, ignore -> new ArrayList<>()).add(wc);
+        }
+
+        List<List<WorkContainer<K, V>>> batches = new ArrayList<>();
+        for (List<WorkContainer<K, V>> keyGroup : groupedByKey.values()) {
+            batches.addAll(partition(keyGroup, maxBatchSize));
+        }
+        return batches;
     }
 
     private static <T> List<List<T>> partition(Collection<T> sourceCollection, int maxBatchSize) {
