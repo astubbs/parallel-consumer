@@ -27,6 +27,10 @@ A patch release on the 0.6.0 line: two correctness fixes, and dependency moves p
 - Netty is no longer pinned through `netty-bom`: Vert.x 4.5.36 resolves 4.1.140.Final on its own, past the advisory the 0.6.0.0 pin answered. This reaches users of `parallel-consumer-vertx` transitively ([#544](https://github.com/astubbs/parallel-consumer/pull/544)).
 - The unpublished examples move Jackson 2.18.10 → 2.18.12, past three advisories ([#544](https://github.com/astubbs/parallel-consumer/pull/544)).
 
+### Known limitations
+
+- Everything under **Known limitations** in 0.6.0.0 below still applies: this release changes none of it.
+
 ## 0.6.0.0
 
 First release of the community fork of [confluentinc/parallel-consumer](https://github.com/confluentinc/parallel-consumer), which is no longer maintained. Published to Maven Central as `bz.stub.parallelconsumer`.
