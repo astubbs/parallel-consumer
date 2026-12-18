@@ -353,7 +353,9 @@ Their filenames do not distinguish them well - `claude-code-review.yml` is the o
   invokes no Claude and costs nothing, and asserts exactly one thing - stated once, under
   ["The gate asks..."](#the-gate-asks-has-this-pr-been-reviewed-not-was-every-commit-reviewed)
   below, and deliberately not repeated here. It produces the required check `claude-review`, so
-  the job name is an API here as it is in `repo-hygiene.yml`.
+  the job name is an API here as it is in `repo-hygiene.yml`. The gate's human half,
+  `review: human LGTM`, is a separate file, `human-lgtm.yml` - see
+  ["The second required check"](#the-second-required-check-review-human-lgtm).
 - **`claude-code-review-dispatch.yml`** - the **dispatched reviewer**, `workflow_dispatch` only.
   It carries the packaged review procedure, the tool allowlist and the review instructions, and
   takes an optional `focus` steer. It cannot open inline review comments. See "The automated
@@ -1045,6 +1047,27 @@ It is deliberately a second job rather than a second step in `claude-review`, so
 *which* half is missing without opening anything - and so `claude-review`, a required check matched by
 name in the master ruleset, did not have to be renamed. It is **not head-sensitive**, matching the
 automated half: an LGTM on any commit counts for the whole PR, permanently.
+
+**It re-asks the question when a review is submitted, edited or dismissed, so nobody re-runs it by
+hand.** It lives in its own workflow, `human-lgtm.yml`, which triggers on `pull_request_review` as
+well as `pull_request`. On the push alone it was evaluated *before* the owner reviewed and stayed red
+until a hand-run re-run. A review-triggered run reports on the PR's head commit in a new check suite,
+and required checks read only the newest suite per workflow, so the new verdict replaces the old one.
+This changes **when** the rule is asked, never **what** satisfies it:
+
+- An LGTM **edited out** of a review turns the check red on that run.
+- A **dismissal** re-runs it but leaves it green if the dismissed review's body says lgtm - the rule
+  ignores review state on purpose (`bin/check-human-lgtm.sh`'s header says why), and the self-test
+  pins both cases.
+- It is a **re-evaluation, not a re-run** of the old run, so it needs no `actions: write` and works
+  on a fork PR's read-only token.
+- **Why not a trigger on `claude-code-review.yml`**: a review event would re-run `claude-review` too,
+  whose bot exemption skips it when `claude[bot]` submits a review - and a skipped job reports success
+  to a required check. `human-lgtm.yml`'s header carries the full reasoning, and why the job has no
+  `if:` at all.
+
+Moving the job between workflow files owed **no ruleset edit**: the ruleset matches the context name
+and the GitHub Actions app, not the file.
 
 ## Codecov
 

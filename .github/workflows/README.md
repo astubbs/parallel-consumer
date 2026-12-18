@@ -4,11 +4,13 @@ What each file is, so you can pick the right one without opening every one of th
 [`docs/ci.md`](../../docs/ci.md); each workflow's own header carries the reasoning behind it.
 
 **The three `claude*` files are the confusing ones**, because the names do not separate them and
-`claude-code-review.yml` is the one that does **not** review. One judges, two review:
+`claude-code-review.yml` is the one that does **not** review. One judges, two review - and the
+gate's human half is a fourth file, `human-lgtm.yml`:
 
 | File | Runs when | What it is |
 |---|---|---|
-| `claude-code-review.yml` | every PR push | **the gate** - judges, never reviews. Produces two independent required checks: `claude-review` (an automated review happened) and `review: human LGTM` (the owner said so) |
+| `claude-code-review.yml` | every PR push | **the gate** - judges, never reviews. Produces the required check `claude-review` (an automated review happened) |
+| `human-lgtm.yml` | every PR push, and every review submitted, edited or dismissed | **the human half of the gate** - produces the separate required check `review: human LGTM` (the owner said so), re-asked when a review lands so nobody re-runs it by hand |
 | `claude-code-review-dispatch.yml` | `workflow_dispatch` | **the dispatched reviewer** - packaged procedure, takes a `focus` steer, cannot open inline threads |
 | `claude.yml` | an `@claude` comment | **the comment reviewer** - same tools, free-form, and the only route that can open inline review threads |
 
@@ -25,6 +27,7 @@ procedure or a steer. Why, and the gate's exact contract: [`docs/ci.md`](../../d
 | `claude-code-review-dispatch.yml` | The dispatched code reviewer - the expensive half, run when somebody asks for it. |
 | `claude-code-review.yml` | The review gate. Invokes no Claude and costs nothing. What satisfies it: [`docs/ci.md`](../../docs/ci.md), stated once there. |
 | `claude.yml` | Answers `@claude` comments, and reviews when asked to - the only route that can raise inline review threads. |
+| `human-lgtm.yml` | The human half of the review gate, `review: human LGTM`. Also runs on `pull_request_review`, so an owner's LGTM turns it green without a hand-run re-run. |
 | `dependency-audit.yml` | Scans the **whole** resolved dependency tree for CVEs. On demand and weekly, because a new advisory needs no push to arrive; the per-PR half is the `deps: whole-tree CVE scan` step of `maven.yml`'s `scan: repo`, and the two are the only places OSS Index is switched on. |
 | `maven.yml` | The main build: unit, integration and performance suites, static analysis (Infer and SpotBugs, batched as `static: analysis`), and duplicate detection, dependency review and the whole-tree CVE scan (batched as `scan: repo`). PR-scoped PIT is `Mutation Tests (PIT, PR-scoped)` - advisory, and its own job: a required check must not wait on a non-gating lane whose runtime is bimodal. |
 | `mutation-full-sweep.yml` | The whole-repo PIT mutation sweep - nightly, plus on demand. Too slow for a PR. Self-hosted high-CPU lane, plus a hosted trial arm. |
