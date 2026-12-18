@@ -2,7 +2,7 @@
 
 <!-- inflight-type: task -->
 <!-- inflight-impact: coordination -->
-<!-- inflight-state: deferred - rebase after astubbs#542, which rewrote the same container setup -->
+<!-- inflight-state: deferred - needs a rebase onto a master whose broker container setup has since been rewritten -->
 
 astubbs#290 (branch `test/apache-kafka-broker-image`) moves the integration-test broker from the
 Confluent Platform image to the official `apache/kafka` image. It has been an open draft since
@@ -26,7 +26,7 @@ write-up. <!-- post-merge: checked -->
 - the pin on `transaction.state.log.min.isr`.
 
 **Why it is worth finishing, and what changed under it.** With `apache/kafka` the image tag is the
-Kafka version, and that image is KRaft-only. astubbs#542 added a special case to
+Kafka version, and that image is KRaft-only. astubbs#542 added a special case to <!-- post-merge: checked -->
 `BrokerIntegrationTest#createKafkaContainer` that starts a `cp-kafka` image tagged 8 or later with
 `withKraft()`, because Kafka 4 removed ZooKeeper. The image swap would make both that special case
 and the version mapping unnecessary. The rebase therefore has to reconcile with that method, which
