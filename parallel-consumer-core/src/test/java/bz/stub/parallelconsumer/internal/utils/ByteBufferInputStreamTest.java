@@ -26,16 +26,17 @@ class ByteBufferInputStreamTest {
         buffer.position(2);
         buffer.limit(14);
 
-        var in = new ByteBufferInputStream(buffer);
-        assertThat(in.available()).isEqualTo(12);
+        try (var in = new ByteBufferInputStream(buffer)) {
+            assertThat(in.available()).isEqualTo(12);
 
-        byte[] out = new byte[64];
-        int read = in.read(out, 0, out.length);
+            byte[] out = new byte[64];
+            int read = in.read(out, 0, out.length);
 
-        assertThat(read).isEqualTo(12);
-        assertThat(new String(out, 0, read, StandardCharsets.UTF_8)).isEqualTo("hello world!");
-        assertThat(in.read()).isEqualTo(-1);
-        assertThat(in.read(out, 0, out.length)).isEqualTo(-1);
+            assertThat(read).isEqualTo(12);
+            assertThat(new String(out, 0, read, StandardCharsets.UTF_8)).isEqualTo("hello world!");
+            assertThat(in.read()).isEqualTo(-1);
+            assertThat(in.read(out, 0, out.length)).isEqualTo(-1);
+        }
     }
 
     /**
@@ -43,39 +44,45 @@ class ByteBufferInputStreamTest {
      * comment asked to keep.
      */
     @Test
-    void advancesTheBufferOnlyAsFarAsRead() {
+    void advancesTheBufferOnlyAsFarAsRead() throws IOException {
         ByteBuffer buffer = ByteBuffer.wrap(new byte[]{1, 2, 3, 4, 5});
-        var in = new ByteBufferInputStream(buffer);
+        try (var in = new ByteBufferInputStream(buffer)) {
+            byte[] out = new byte[2];
+            assertThat(in.read(out, 0, 2)).isEqualTo(2);
 
-        byte[] out = new byte[2];
-        assertThat(in.read(out, 0, 2)).isEqualTo(2);
-
-        assertThat(buffer.position()).isEqualTo(2);
-        assertThat(in.available()).isEqualTo(3);
+            assertThat(buffer.position()).isEqualTo(2);
+            assertThat(in.available()).isEqualTo(3);
+        }
     }
 
     @Test
-    void singleByteReadsAreUnsigned() {
-        var in = new ByteBufferInputStream(ByteBuffer.wrap(new byte[]{(byte) 0xFF, 0x01}));
-
-        assertThat(in.read()).isEqualTo(255);
-        assertThat(in.read()).isEqualTo(1);
-        assertThat(in.read()).isEqualTo(-1);
+    void singleByteReadsAreUnsigned() throws IOException {
+        try (var in = new ByteBufferInputStream(ByteBuffer.wrap(new byte[]{(byte) 0xFF, 0x01}))) {
+            assertThat(in.read()).isEqualTo(255);
+            assertThat(in.read()).isEqualTo(1);
+            assertThat(in.read()).isEqualTo(-1);
+        }
     }
 
     @Test
-    void aZeroLengthReadReturnsZeroEvenAtTheEnd() {
-        var in = new ByteBufferInputStream(ByteBuffer.allocate(0));
-
-        assertThat(in.read(new byte[4], 0, 0)).isEqualTo(0);
+    void aZeroLengthReadReturnsZeroEvenAtTheEnd() throws IOException {
+        try (var in = new ByteBufferInputStream(ByteBuffer.allocate(0))) {
+            assertThat(in.read(new byte[4], 0, 0)).isEqualTo(0);
+        }
     }
 
     @Test
-    void anOutOfRangeRequestIsRefused() {
-        var in = new ByteBufferInputStream(ByteBuffer.wrap(new byte[]{1, 2, 3}));
-        byte[] out = new byte[2];
+    void anOutOfRangeRequestIsRefused() throws IOException {
+        try (var in = new ByteBufferInputStream(ByteBuffer.wrap(new byte[]{1, 2, 3}))) {
+            byte[] out = new byte[2];
 
-        assertThrows(IndexOutOfBoundsException.class, () -> in.read(out, 1, 2));
-        assertThrows(IndexOutOfBoundsException.class, () -> in.read(out, -1, 1));
+            // Each read must throw before returning, so the byte count is never produced: the assertion is the throw.
+            assertThrows(IndexOutOfBoundsException.class, () -> {
+                int ignoredBytesRead = in.read(out, 1, 2);
+            });
+            assertThrows(IndexOutOfBoundsException.class, () -> {
+                int ignoredBytesRead = in.read(out, -1, 1);
+            });
+        }
     }
 }

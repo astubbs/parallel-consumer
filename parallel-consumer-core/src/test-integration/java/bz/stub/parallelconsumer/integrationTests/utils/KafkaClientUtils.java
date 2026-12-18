@@ -47,6 +47,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static bz.stub.parallelconsumer.ParallelConsumerOptions.CommitMode.PERIODIC_CONSUMER_ASYNCHRONOUS;
@@ -502,7 +503,7 @@ public class KafkaClientUtils implements AutoCloseable {
                     .values().stream()
                     .flatMap(topic -> topic.partitions().stream()
                             .map(partition -> new TopicPartition(topic.name(), partition.partition())))
-                    .collect(Collectors.toMap(tp -> tp, tp -> OffsetSpec.latest()));
+                    .collect(Collectors.toMap(Function.identity(), tp -> OffsetSpec.latest()));
 
             getAdmin().listOffsets(partitions).all().get(ADMIN_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             return true;

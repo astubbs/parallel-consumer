@@ -561,7 +561,7 @@ class PartitionStateCommittedOffsetIT extends BrokerIntegrationTest<String, Stri
     void noOffsetPolicyOnStartup() {
         this.offsetResetStrategy = NONE;
         try (
-                KafkaClientUtils clientUtils = new KafkaClientUtils(kafkaContainer);
+                KafkaClientUtils clientUtils = newKafkaClientUtils();
         ) {
             clientUtils.setOffsetResetPolicy(offsetResetStrategy);
             clientUtils.open();

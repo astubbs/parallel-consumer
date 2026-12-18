@@ -68,7 +68,7 @@ class CoreAppTest {
         coreApp.close();
     }
 
-    class CoreAppUnderTest extends CoreApp {
+    static class CoreAppUnderTest extends CoreApp {
 
         LongPollingMockConsumer<String, String> mockConsumer = Mockito.spy(new LongPollingMockConsumer<>(OffsetResetStrategy.EARLIEST));
         TopicPartition tp = new TopicPartition(inputTopic, 0);

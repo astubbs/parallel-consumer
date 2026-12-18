@@ -76,8 +76,22 @@ public abstract class BrokerIntegrationTest<K, V> {
     /**
      * https://www.testcontainers.org/test_framework_integration/manual_lifecycle_control/#singleton-containers
      * https://github.com/testcontainers/testcontainers-java/pull/1781
+     * <p>
+     * Not final because {@link #resetKafkaContainer()} replaces it, so it is private: a public mutable static could
+     * be reassigned from anywhere. Code outside this class reaches the broker through
+     * {@link #kafkaBootstrapServers()} and {@link #newKafkaClientUtils()}, never the container itself.
      */
-    public static KafkaContainer kafkaContainer = createKafkaContainer();
+    private static KafkaContainer kafkaContainer = createKafkaContainer();
+
+    /** Where the shared broker listens - the current one after a {@link #resetKafkaContainer()}. */
+    public static String kafkaBootstrapServers() {
+        return kafkaContainer.getBootstrapServers();
+    }
+
+    /** A fresh, unopened {@link KafkaClientUtils} on the shared broker, for a test that needs its own settings. */
+    protected static KafkaClientUtils newKafkaClientUtils() {
+        return new KafkaClientUtils(kafkaContainer);
+    }
 
     /**
      * Derives the Confluent Platform version from the Apache Kafka client version so that
