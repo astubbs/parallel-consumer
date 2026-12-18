@@ -26,7 +26,7 @@ section, kept whole as the record until then: `git show 821c6f36b:docs/inflight/
 
 A patch release, so the sweep asked only what a 0.6.0.0 user needs: a fix that should ride, or
 something to be warned about. The release's own checklist - what merges, what is labelled, what
-is posted - is the body of astubbs#559, which owns it; this is what the sweep adds or confirms.
+is posted - is in the body of astubbs#559, the PR that added the 0.6.0.1 changelog section; this is what the sweep adds or confirms. <!-- post-merge: checked -->
 
 - **Blocks the cut, not the content: the master ruleset has no bypass actor**, so `release.yml`
   cannot push `release:prepare`'s commits.
@@ -36,8 +36,8 @@ is posted - is the body of astubbs#559, which owns it; this is what the sweep ad
   instance) and astubbs#557 (zstd-jni, vertx). No other open PR is a small, ready bug fix: the
   two open `fix(core)` PRs, astubbs#408 and astubbs#434, are drafts stacked on the producer-fencing
   branch and conflicting, and belong with that work.
-- **Warn, do not fix**: the kafka-clients 3.9.2 advisories with no 3.9 fix (in astubbs#559's
-  Known issues), and 0.6.0.0's Known limitations, which all still hold - the intake latch under
+- **Warn, do not fix**: the kafka-clients 3.9.2 advisories with no 3.9 fix (the 0.6.0.1 release
+  notes' Known issues), and 0.6.0.0's Known limitations, which all still hold - the intake latch under
   retry-forever ([`bug-119-load-gate-counts-blocked-work-as-available.md`](bug-119-load-gate-counts-blocked-work-as-available.md)),
   the transactional revoke wait and the unaborted poisoned transaction, and a fenced producer
   terminating the instance.
