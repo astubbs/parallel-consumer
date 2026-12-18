@@ -12,6 +12,21 @@ A high level summary of noteworthy changes in each version.
 
 <!-- git log --pretty="* %s" 0.3.0.2..HEAD -->
 
+## 0.6.0.1
+
+A patch release on the 0.6.0 line: two correctness fixes, and dependency moves past newly published advisories. No API change; committed offsets and configuration carry over from 0.6.0.0 unchanged.
+
+### Fixes
+
+- **Under `KEY` or `PARTITION` ordering, one key could run on two threads at once after a rebalance** that revoked a partition and handed it straight back while a record was still processing. The re-delivered record now waits for the running one; `UNORDERED` is unchanged ([#517](https://github.com/astubbs/parallel-consumer/pull/517); [#178](https://github.com/astubbs/parallel-consumer/issues/178), upstream [#843](https://github.com/confluentinc/parallel-consumer/issues/843)).
+- **`RecordContext.getLastFailureReason()` returned `null` before a record's first failure**, so a user function calling `.map` or `.orElse` on it threw `NullPointerException` on first delivery. It is now `Optional.empty()`, as its type always said ([#543](https://github.com/astubbs/parallel-consumer/pull/543); [#533](https://github.com/astubbs/parallel-consumer/issues/533)).
+
+### Dependencies
+
+- Dependency moves on the published classpath, most of them past advisories the whole-tree audit reports: Guava 33.6.0 → 33.8.0 (Reactor, Vert.x and Mutiny modules), snappy-java 1.1.10.8 → 1.1.10.12, zstd-jni 1.5.7-12 → 1.5.7-23 and lz4-java 1.11.2 → 1.11.4 (core), and Vert.x 4.5.31 → 4.5.36 ([#520](https://github.com/astubbs/parallel-consumer/pull/520), [#528](https://github.com/astubbs/parallel-consumer/pull/528), [#532](https://github.com/astubbs/parallel-consumer/pull/532), [#544](https://github.com/astubbs/parallel-consumer/pull/544)).
+- Netty is no longer pinned through `netty-bom`: Vert.x 4.5.36 resolves 4.1.140.Final on its own, past the advisory the 0.6.0.0 pin answered. This reaches users of `parallel-consumer-vertx` transitively ([#544](https://github.com/astubbs/parallel-consumer/pull/544)).
+- The unpublished examples move Jackson 2.18.10 → 2.18.12, past three advisories ([#544](https://github.com/astubbs/parallel-consumer/pull/544)).
+
 ## 0.6.0.0
 
 First release of the community fork of [confluentinc/parallel-consumer](https://github.com/confluentinc/parallel-consumer), which is no longer maintained. Published to Maven Central as `bz.stub.parallelconsumer`.
