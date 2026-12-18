@@ -72,8 +72,13 @@ const attribute = (attrs, name) => {
 /** Every linkage error recorded as a failure element in one report's XML text. */
 export function findLinkageErrors(xml) {
     const cdata = []
-    const lifted = xml.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, body) => `\u0000${cdata.push(body) - 1}\u0000`)
-        .replace(/<!--[\s\S]*?-->/g, '')
+    let lifted = xml.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, body) => `\u0000${cdata.push(body) - 1}\u0000`)
+    // Strip comments to a fixpoint: one pass can leave a new `<!--` behind where two fragments
+    // meet (`<!-<!-- x -->- y -->`), and a comment opener that survives would hide real elements.
+    for (let before; before !== lifted;) {
+        before = lifted
+        lifted = lifted.replace(/<!--[\s\S]*?-->/g, '')
+    }
     const restore = (s) => s.replace(/\u0000(\d+)\u0000/g, (_, i) => cdata[Number(i)])
     const failure = new RegExp(`<(${FAILURE_ELEMENTS.join('|')})\\b${ATTRS}(?:/>|>([\\s\\S]*?)</\\1\\s*>)`, 'g')
 

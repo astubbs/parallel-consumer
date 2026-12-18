@@ -87,6 +87,9 @@ check('a passing self-closing testcase next to a failing one: only the failing o
 
 // ---- the CLI, against fixture directories -------------------------------------------------------
 
+check('a failure element inside an XML comment is not a hit, including a comment opener rebuilt by one removal pass',
+    findLinkageErrors(suite('<!-<!-- x -->- ' + NSME_ERROR + ' -->' + testcase('passes'))), [])
+
 const script = fileURLToPath(new URL('./find-linkage-errors-in-test-reports.mjs', import.meta.url))
 const run = (...args) => {
     const r = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' })
