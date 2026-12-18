@@ -602,6 +602,18 @@ jobs:
           - name: "compat: kafka 4.x - Integration Tests"
             cmd: "INTEGRATION_SHARD=rest bin/ci-integration-test.sh -DforkCount=4 -DreuseForks=true"
             timeout: 60
+          # The two below test a DIFFERENT thing from the three above, and the one users are actually in:
+          # the jar is built against the pom's default Kafka and only the test classpath moves to 4.x,
+          # with nothing recompiled. The three above recompile, so a Kafka change that still compiles
+          # from source but breaks an already-built class passes them - which is the shape of
+          # astubbs/parallel-consumer#539. The script's header owns the reasoning and proves, from the
+          # test reports, that the 4.x client really was on the classpath.
+          - name: "compat: built on 3.9, run on kafka 4.x - Unit Tests"
+            cmd: "bin/ci-built-against-default-run-on-kafka.sh 4.4.0 unit"
+            timeout: 25
+          - name: "compat: built on 3.9, run on kafka 4.x - Integration Tests"
+            cmd: "bin/ci-built-against-default-run-on-kafka.sh 4.4.0 integration -DforkCount=4 -DreuseForks=true"
+            timeout: 75
     name: "${{ matrix.name }}"
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.timeout }}
