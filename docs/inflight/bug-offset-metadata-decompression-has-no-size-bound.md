@@ -23,13 +23,14 @@ size read out of the input". Checking whether this library's decoders share that
 turned this up - see `deps-cve-backlog.md`. The bitset decoder is guarded (astubbs#207); run-length
 and decompression are not.
 
-**Unlike the run-length case, a bound here can be derived.** That note's objection is that a
-decode-side bound needs a number nobody can justify. Here there is one: the uncompressed encodings
-this library writes are bounded by what it will put in commit metadata in the first place, so a
-decompressed payload larger than the largest payload the encoders could have compressed is not one
-this library wrote. Nobody has worked out that number or checked it against what the encoders
-actually produce. Do that before choosing it - a wrong bound rejects real commits, which is the
-worse failure.
+**The mechanism is small; the number is the hard part, and the obvious one is weak.** A first draft
+of this note said a tight bound could be derived from what the encoders will write. Reading the
+encoders says otherwise: `BitSetEncoder.MAX_LENGTH_ENCODABLE` is `Integer.MAX_VALUE` bits, so a
+legitimate uncompressed bitset can be about 256 MB, and a sparse one of that size compresses to a
+few kilobytes - which fits in commit metadata. So the only bound the code itself justifies is
+roughly 256 MB per codec. That stops a multi-gigabyte expansion and nothing smaller. A tighter
+bound has to come from somewhere else - what a partition can actually hold in flight - and a wrong
+one rejects real commits, which is the worse failure. That choice is the open decision.
 
 **To do.** A test with a small payload that expands past any plausible offset map, for each of the
 three codecs; then a bounded read that raises `CorruptOffsetMetadataException`, so the existing
