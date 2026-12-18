@@ -18,7 +18,7 @@ name: human LGTM gate
 # `pull_request_review` run attaches its check run to the PR's head commit, like a `pull_request`
 # run, in a new check suite for this workflow; required checks evaluate only the latest check
 # suite per workflow on that commit, so the newer verdict replaces the stale one. Observed on this
-# repo before relying on it: claude.yml's review-triggered runs land on the PR head SHA (PR #542,
+# repo before relying on it: claude.yml's review-triggered runs land on the PR head SHA (astubbs#542,
 # check suite 130937978055, beside the `pull_request` suite 130924735132).
 #
 # WHY THIS IS NOT A TRIGGER ON claude-code-review.yml, which would have been the smaller diff. A
