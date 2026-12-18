@@ -19,8 +19,8 @@
 # Do not turn step 2 into a phase (`test`, `verify`) - that recompiles and this becomes a slower
 # copy of the compat lanes, still green.
 #
-# Shell, not Node (bin/AGENTS.md asks for a reason): it sequences two Maven invocations and greps
-# their reports for one fixed string. No parsing, no platform-specific tool.
+# shell-justified: it sequences two Maven invocations and greps their reports for one fixed string.
+# No parsing, no platform-specific tool.
 
 set -euo pipefail
 
