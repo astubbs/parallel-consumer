@@ -1,6 +1,7 @@
 ---
 title: Two thirds of this repo's prior art is invisible to a working-tree grep
 date: 2026-09-01
+last_updated: 2026-12-19
 category: workflow-issues
 module: tooling
 problem_type: workflow_issue
@@ -14,11 +15,13 @@ applies_when:
   - Reading the session-start index injected by inject-recorded-knowledge.sh
   - Adding any check that enumerates docs/ with find, grep -r or ls
   - Investigating from the main checkout rather than a worktree
+  - The suspected mechanism has changed since the last prior-art sweep in the same session
 symptoms:
   - All six prior-art checks run, all return plausible hits, and a plan on the same defect is still missed
   - A tracking note or handoff exists but appears in no session index
   - An investigation re-derives a conclusion already written down weeks earlier
   - "Nothing found" is indistinguishable from "the corpus searched did not contain it"
+  - A fix is pushed for a new hypothesis when the only sweep this session searched an earlier one
 tags:
   - prior-art
   - false-negative
@@ -26,6 +29,7 @@ tags:
   - worktrees
   - branch-only-documentation
   - agent-harness
+  - per-mechanism
 ---
 
 # Two thirds of this repo's prior art is invisible to a working-tree grep
@@ -103,6 +107,41 @@ session opened at.
 So there were two ways to get a false negative from the same commands: search the wrong branch, and
 search the right branch at the wrong time. Both read as "nothing found".
 
+## A second incident: one sweep, for the wrong mechanism
+
+2026-12, on the Kafka 4.4 compatibility work (astubbs/parallel-consumer#542, fixing
+astubbs/parallel-consumer#539). <!-- post-merge: checked --> The session **had** run a prior-art
+sweep, early on, for the mechanism it was then chasing: Kafka 4.4 moving classes out from under the
+published jar. Later, on the re-enabled Kafka 4.x lane, tests errored in setup after exactly
+`delivery.timeout.ms`, with `NOT_LEADER_OR_FOLLOWER` then `OUT_OF_ORDER_SEQUENCE_NUMBER` in the
+logs. The suspected mechanism was now a different one - a topic created but not yet writable - and
+the sweep was not re-run.
+
+The agent hypothesised that waiting for `describeTopics` to report a leader on every partition would
+fix it, committed that with a stated prediction (the refusal count on the lane falls to about zero),
+and pushed it. CI refuted it: **36** refusals on that run, against **31** and **27** on the two runs
+without the wait. The commit was reverted.
+
+The answer was already written down. Open, unmerged astubbs/parallel-consumer#290 carried
+`docs/solutions/test-flakiness/topic-created-is-not-topic-writable-kraft-2026-08-12.md`, which
+diagnoses this exact failure, records that a metadata leader check is **not sufficient** (the broker
+reports the assignment before it has finished becoming leader), and gives the fix: wait until every
+partition answers `listOffsets`, which only a leader can serve. `node bin/inflight.mjs prior-art` on
+the mechanism's terms found it on the first try. The fix was ported with its write-up, and the lanes
+went green. Everything this document says about the corpus held: the write-up existed only on that
+PR's branch, so a working-tree grep could not have found it.
+
+**What was new is the trigger.** The first incident was a sweep over the wrong corpus; this one was a
+sweep over the right corpus, for the wrong mechanism. A sweep answers for the terms it was given, so
+it goes stale the moment the hypothesis moves - exactly as a working tree goes stale when master
+moves under it. "I already checked prior art this session" is not a reason to skip it; it is a
+statement about a different question.
+
+**What went right is worth keeping.** The prediction was written into the commit *before* CI ran,
+so the refutation was unambiguous and was reported as plainly as a confirmation would have been. A
+fix pushed without a prediction would have produced a lane still red, and an argument about whether
+it was the same red.
+
 ## The fix
 
 - **`node bin/inflight.mjs prior-art <mechanism> [<mechanism>...]`** runs the checks across every ref in one
@@ -133,8 +172,14 @@ search the right branch at the wrong time. Both read as "nothing found".
    names, but because a long session's reads silently answer for the commit it started at.
 5. **When a failure mode is recorded as an anecdote about one document, ask whether it is a property
    of the tool.** This one sat in a handoff for a day, correctly described, and changed nothing.
+6. **Re-run the sweep whenever the suspected mechanism changes, not once per session.** The search
+   is keyed by mechanism terms; a new hypothesis is a new key. Do it before the fix is pushed, not
+   after CI refutes it.
 
 ## Related
+
+- [`topic-created-is-not-topic-writable-kraft-2026-08-12.md`](../test-flakiness/topic-created-is-not-topic-writable-kraft-2026-08-12.md) -
+  the write-up the second incident's sweep would have found, ported together with its fix.
 
 - [`a-check-that-reports-success-without-having-run.md`](a-check-that-reports-success-without-having-run.md) -
   the general form: a check whose empty output is indistinguishable from one that never ran.

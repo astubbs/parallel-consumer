@@ -166,10 +166,6 @@ that line, leave it in the code - it will show up here.
 
 - TODO(refactor): distinguish "never sampled a group" from "sampled and saw nothing" rather
 
-**`parallel-consumer-core/src/test-integration/java/bz/stub/parallelconsumer/integrationTests/BrokerIntegrationTest.java`**
-
-- todo need to customise this for this test
-
 **`parallel-consumer-core/src/test-integration/java/bz/stub/parallelconsumer/integrationTests/CloseAndOpenOffsetTest.java`**
 
 - todo remove - not even relevant to this test? smelly

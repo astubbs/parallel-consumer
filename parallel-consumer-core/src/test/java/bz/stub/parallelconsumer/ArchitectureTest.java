@@ -87,6 +87,29 @@ class ArchitectureTest {
                     .as("Only ProducerWrapper and ParallelConsumerOptions may hold a Producer<K,V> field. " +
                             "All other producer access must go through ProducerWrapper/ProducerManager.");
 
+    /**
+     * Main code must not reach into Kafka's {@code common.utils} package, which is not Kafka public API - with one
+     * exemption, {@link org.apache.kafka.common.utils.Time}, which PC's clock plumbing takes from Kafka.
+     * <p>
+     * astubbs#539: Kafka 4.4.0 moved {@code CloseableIterator} and {@code ByteBufferInputStream} from there into
+     * {@code common.utils.internals}, and a PC jar built against 3.9 died with {@link NoClassDefFoundError} on its
+     * first control-loop pass. The {@code compat: kafka 4.x} lane compiles against 4.4 but is non-blocking, so this
+     * rule is the guard that fails a build - and it fails in the unit suite, without a second Kafka version on hand.
+     * Adding to the exemption is a decision to take on that risk, not a way to pass.
+     * <p>
+     * The prefix match is deliberate: it also covers {@code common.utils.internals}, where those classes went.
+     */
+    @ArchTest
+    static final ArchRule noDependencyOnKafkaInternalUtils =
+            noClasses()
+                    .should().dependOnClassesThat(
+                            DescribedPredicate.describe("are in Kafka's non-public org.apache.kafka.common.utils package "
+                                            + "(other than Time)",
+                                    javaClass -> javaClass.getPackageName().startsWith("org.apache.kafka.common.utils")
+                                            && !javaClass.getName().equals("org.apache.kafka.common.utils.Time")))
+                    .as("Main code must not depend on Kafka's org.apache.kafka.common.utils classes (other than Time) " +
+                            "- they are not public API and move between Kafka releases. See astubbs#539.");
+
     // Future: add rule that ConsumerManager is only constructed by PCModule.
     // Requires DescribedPredicate API which is verbose — defer for now.
 

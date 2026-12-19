@@ -221,6 +221,10 @@ and the traps that voided earlier experiments.
   search, it does not complete it.
 - **Grep the mechanism, not the symptom.** The failing test's name is the weakest search term
   available. Search the class, the lock, the option, the exception, the log line.
+- **Re-run the sweep whenever the suspected mechanism changes, not once per session.** A sweep
+  answers for the terms it was given; a new hypothesis is a new search, and it is due before the fix
+  is pushed. Worked incident:
+  [`docs/solutions/workflow-issues/prior-art-lives-on-branches-2026-09-01.md`](docs/solutions/workflow-issues/prior-art-lives-on-branches-2026-09-01.md).
 - **A test's own javadoc is prior art, and the commands above will not find it.** The chaos
   scenarios carry a `Calibration status` block naming the shapes already tried, the seeds, and what
   each run established - including experiments that were run and are worth not repeating. Running
