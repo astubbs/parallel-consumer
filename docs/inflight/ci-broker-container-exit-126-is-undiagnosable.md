@@ -13,7 +13,7 @@ from two occurrences on astubbs#347 (2026-08-25), on two different heads of that
 ## The signature
 
 `BrokerIntegrationTest`'s static initializer starts the shared broker container - `confluentinc/cp-kafka`
-when this was recorded, `apache/kafka` since astubbs#290, whose wait strategy matches a different log
+when this was recorded, `apache/kafka` since astubbs#290, whose wait strategy matches a different log <!-- post-merge: checked -->
 line from the one quoted below. When
 that container dies, `<clinit>` throws and **every** subclass errors instantly:
 
