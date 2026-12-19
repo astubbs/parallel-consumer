@@ -215,6 +215,8 @@ public final class EncodedOffsetPair implements Comparable<EncodedOffsetPair> {
 
     @SneakyThrows
     public String getDecodedString() {
+        // every decoder reads its buffer relatively, so each decode gets its own view - see decodeBody
+        ByteBuffer data = this.data.duplicate();
         String binaryArrayString = switch (encoding) {
             case ByteArray -> deserialiseByteArrayToBitMapString(data);
             case ByteArrayCompressed -> deserialiseByteArrayToBitMapString(decompressZstd(data));
@@ -335,6 +337,10 @@ public final class EncodedOffsetPair implements Comparable<EncodedOffsetPair> {
      * having to know about it.
      */
     private HighestOffsetAndIncompletes decodeBody(long baseOffset) throws CorruptOffsetMetadataException, IOException {
+        // A view with its own position, never the field itself. The decoders and the decompressing streams all read
+        // relatively and advance whatever they are handed, so decoding the field directly left this instance
+        // exhausted: a second decode failed as corrupt metadata. duplicate() shares the bytes and copies nothing.
+        ByteBuffer data = this.data.duplicate();
         return switch (encoding) {
             case BitSet -> deserialiseBitSetWrapToIncompletes(encoding, baseOffset, data);
             case BitSetCompressed -> deserialiseBitSetWrapToIncompletes(BitSet, baseOffset, decompressZstd(data));

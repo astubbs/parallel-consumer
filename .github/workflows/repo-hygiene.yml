@@ -264,17 +264,18 @@ jobs:
       # PR Checklist gate - makes .github/PULL_REQUEST_TEMPLATE.md's checklist actually binding.
       #
       # The template is only a passive nudge (and `gh --body-file` PRs skip it entirely), so this check
-      # enforces it two ways for human-authored PRs:
-      #   1. The checklist must be PRESENT - a human PR with zero task-list items fails (otherwise dropping
-      #      the template is a silent bypass: no boxes -> nothing to be "unchecked" -> vacuous pass).
-      #   2. Every box present must be resolved - ticked `[x]`, or left `- [ ] ... N/A - <reason>`.
-      # Real bot PRs (Dependabot/Renovate etc., GitHub user type "Bot") don't use the template and are
-      # exempt entirely. Re-runs on body edits.
+      # enforces it for human-authored PRs: the checklist must be PRESENT, and every box must be ticked
+      # `[x]` or carry an N/A the AUTHOR wrote - the template's own "or `N/A - <reason>`" offer does
+      # not count. The rules and their reasoning live in the gate module's header, which
+      # pr-checklist-gate.test.js pins against the real template. Real bot PRs (Dependabot/Renovate
+      # etc., GitHub user type "Bot") don't use the template and are exempt entirely. Re-runs on body
+      # edits.
       - name: Verify checklist is present and resolved (checked or N/A)
         if: github.event_name == 'pull_request' && !cancelled()
         uses: actions/github-script@v7
         with:
           script: |
+            const gate = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/pr-checklist-gate.js`);
             const pr = context.payload.pull_request;
 
             // Real bots (Dependabot/Renovate) don't use the template - exempt them.
@@ -284,36 +285,12 @@ jobs:
               return;
             }
 
-            const body = pr.body || "";
-            let boxes = 0;
-            const offenders = [];
-            for (const line of body.split(/\r?\n/)) {
-              // Match a markdown task-list item: "- [ ] text" / "- [x] text"
-              const m = line.match(/^\s*[-*]\s*\[( |x|X)\]\s*(.*)$/);
-              if (!m) continue;
-              boxes++;
-              const checked = m[1].toLowerCase() === "x";
-              const text = (m[2] || "").trim();
-              const naMarked = /\bN\/?A\b/i.test(text);
-              if (!checked && !naMarked) offenders.push(text || "(empty item)");
-            }
-
-            // A human PR with no checklist at all is a template bypass, not an exemption.
-            if (boxes === 0) {
-              core.setFailed(
-                "No PR checklist found - paste the checklist from .github/PULL_REQUEST_TEMPLATE.md and " +
-                "resolve each box (tick `[x]` or mark `N/A - <reason>`). Bots are exempt; humans are not."
-              );
-              return;
-            }
-
-            if (offenders.length) {
-              core.setFailed(
-                "Incomplete PR checklist - tick each box [x] or mark it 'N/A - <reason>':\n" +
-                offenders.map(o => `  - [ ] ${o}`).join("\n")
-              );
+            const result = gate.evaluateChecklist(pr.body);
+            const failure = gate.formatFailure(result);
+            if (failure) {
+              core.setFailed(failure);
             } else {
-              core.info(`PR checklist OK (${boxes} box(es), all checked or marked N/A).`);
+              core.info(`PR checklist OK (${result.boxes} box(es), all checked or marked N/A).`);
             }
 
       # A user-visible changelog entry should say WHICH reported problem or request it addresses, so

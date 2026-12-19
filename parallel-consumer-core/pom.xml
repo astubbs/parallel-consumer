@@ -66,11 +66,21 @@
              on ZstdDictCompress, the direct-ByteBuffer frame-size natives and a negative length passed
              to ZstdInputStreamNoFinalizer.read - none of which this tree or kafka-clients reaches,
              but the bump is free: Java 8 bytecode, no new compile-scope dependency, public
-             signatures unchanged). Kept at the newest release rather than the first fixed one. -->
+             signatures unchanged). Kept at the newest release rather than the first fixed one.
+
+             1.6.0-2 fixed CVE-2026-150713, CVE-2026-150714, CVE-2026-150715 and CVE-2026-150716 (a
+             shared-lock use-after-free in ZstdCompressCtx/ZstdDecompressCtx, a double read of a
+             dictionary ByteBuffer's position, locks leaked by a failed loadDict, and an unsynchronised
+             ZstdDirectBufferCompressingStreamNoFinalizer.setDict). Every one needs a dictionary or a
+             shared context mutated from another thread; this tree and kafka-clients use neither. There
+             is no fix on the 1.5.7 line - the audit still flags 1.5.7-29 and 1.6.0-1 - so this is the
+             first release that clears them. Still Java 8 bytecode with no new compile-scope dependency;
+             the only public signatures it drops are the Zstd.trainFromBuffer(..., boolean) overloads,
+             which neither this tree nor kafka-clients calls. -->
         <dependency>
             <groupId>com.github.luben</groupId>
             <artifactId>zstd-jni</artifactId>
-            <version>1.5.7-23</version>
+            <version>1.6.0-2</version>
             <scope>compile</scope>
         </dependency>
         <!-- snappy-java: 1.1.10.9 fixed CVE-2026-90559 (xerial/snappy-java#739), the advisory the root

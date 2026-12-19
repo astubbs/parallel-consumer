@@ -221,6 +221,10 @@ and the traps that voided earlier experiments.
   search, it does not complete it.
 - **Grep the mechanism, not the symptom.** The failing test's name is the weakest search term
   available. Search the class, the lock, the option, the exception, the log line.
+- **Re-run the sweep whenever the suspected mechanism changes, not once per session.** A sweep
+  answers for the terms it was given; a new hypothesis is a new search, and it is due before the fix
+  is pushed. Worked incident:
+  [`docs/solutions/workflow-issues/prior-art-lives-on-branches-2026-09-01.md`](docs/solutions/workflow-issues/prior-art-lives-on-branches-2026-09-01.md).
 - **A test's own javadoc is prior art, and the commands above will not find it.** The chaos
   scenarios carry a `Calibration status` block naming the shapes already tried, the seeds, and what
   each run established - including experiments that were run and are worth not repeating. Running
@@ -539,7 +543,8 @@ Nothing lints commit messages, so all of this is on you.
   (e.g. `gh pr create -R astubbs/parallel-consumer --body-file`), so base the body on it and resolve
   every box: check it `[x]`, or mark it `N/A - <reason>`. The `repo: hygiene` gate fails a
   human-authored PR when the checklist is missing entirely *or* any box is left unchecked without an
-  `N/A`, so dropping the template is not a bypass. Only real bot authors are exempt.
+  `N/A` you wrote - the template's own "or `N/A - <reason>`" offer does not count - so neither
+  dropping the template nor leaving a box untouched is a bypass. Only real bot authors are exempt.
 - **Ask for the automated review when the PR is ready - it does not run on push.** Two routes, and
   they are not interchangeable: comment **`@claude review this`** when you want findings that
   mechanically block the merge (only that route can open inline review threads), or dispatch

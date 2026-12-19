@@ -68,7 +68,7 @@ class CoreAppTest {
         coreApp.close();
     }
 
-    class CoreAppUnderTest extends CoreApp {
+    static class CoreAppUnderTest extends CoreApp {
 
         LongPollingMockConsumer<String, String> mockConsumer = Mockito.spy(new LongPollingMockConsumer<>(OffsetResetStrategy.EARLIEST));
         TopicPartition tp = new TopicPartition(inputTopic, 0);
@@ -83,7 +83,7 @@ class CoreAppTest {
         @Override
         Producer<String, String> getKafkaProducer() {
             var stringSerializer = Serdes.String().serializer();
-            return new MockProducer<>(true, stringSerializer, stringSerializer);
+            return new MockProducer<String, String>(true, null, stringSerializer, stringSerializer);
         }
 
         @Override

@@ -11,6 +11,8 @@ import lombok.SneakyThrows;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import pl.tlinkowski.unij.api.UniLists;
@@ -251,6 +253,9 @@ class RunLengthEncoderTest {
      */
     @ParameterizedTest
     @EnumSource(names = {"SHORT", "INT"}, mode = INCLUDE)
+    // Asserts how many encodings the encoder produced, which the static compressionForced flag changes. Without
+    // the lock it failed whenever a compression-forcing test ran beside it - 3 of 3 passes alone, red in a group.
+    @ResourceLock(value = OffsetSimultaneousEncoder.COMPRESSION_FORCED_RESOURCE_LOCK, mode = ResourceAccessMode.READ)
     void testSimultaneousWithOverflowErrors(TypeKind primitiveSize) {
         Assumptions.assumeTrue(primitiveSize == SHORT || primitiveSize == INT);
 
