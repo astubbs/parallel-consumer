@@ -151,6 +151,48 @@ test_layers:
         demonstrates: The commit-path plain-field probes and their volatile control arms.
       - path: jcstress-poc/src/main/java/bz/stub/parallelconsumer/jcstress/CalibrationProbes.java
         demonstrates: The positive control that must show a non-zero interesting outcome before any other zero in the run can be trusted.
+  - id: kafka-client-compatibility
+    proves: >-
+      The jar built against the pom's default kafka-clients (3.9.2) loads and passes the unit and
+      integration suites on kafka-clients 4.4.0, run unchanged - and, separately, that the source
+      still compiles and passes those suites when recompiled against 4.4.0.
+    command: >-
+      bin/ci-built-against-default-run-on-kafka.sh 4.4.0 unit, and
+      bin/ci-built-against-default-run-on-kafka.sh 4.4.0 integration; the recompiling lanes are
+      bin/ci-unit-test.sh and bin/ci-integration-test.sh with -Dkafka.version=4.4.0
+    merge_gate: false
+    status: >-
+      Five non-blocking (continue-on-error) jobs on every pull request: "compat: kafka 4.x" unit,
+      integration (heavy) and integration, which recompile; and "compat: built on 3.9, run on kafka
+      4.x" unit and integration, which do not. Promotion to required checks is a ruleset edit,
+      recorded in docs/ci.md.
+    why_it_matters: >-
+      A user on Kafka 4 runs the published jar, compiled once against 3.9.2, with their own
+      kafka-clients. A lane that recompiles tests a different artifact and passes over a class Kafka
+      moved after the jar was built - which is how 0.6.0.0 shipped failing on 4.4.0 with
+      NoClassDefFoundError (astubbs#539). The as-published lane runs the surefire and failsafe goals
+      directly so nothing recompiles, and fails unless every test report recorded the 4.4.0 client
+      jar on its classpath.
+    negative_control: >-
+      The as-published method run on master before the fix failed at test discovery with the
+      reported NoClassDefFoundError for org.apache.kafka.common.utils.CloseableIterator; the fixed
+      tree passes both suites on 4.4.0 with no linkage error.
+    limitation: >-
+      Only 3.9.2 and 4.4.0 are exercised; every other kafka-clients version, older ones included, is
+      untested. The chaos, performance and Lincheck suites run on 3.9.2 only. The lanes are
+      non-blocking until they have a green record, so a red one does not stop a merge. Running a
+      suite proves the paths it executes link; a moved class on a path no test reaches is not seen.
+    inspect:
+      - path: bin/ci-built-against-default-run-on-kafka.sh
+        demonstrates: Builds with no override, then runs the test goals with -Dkafka.version so only the classpath moves, and proves the override reached every forked test JVM.
+      - path: bin/find-linkage-errors-in-test-reports.mjs
+        demonstrates: Names any test whose recorded failure is a linkage error, so a red run says why.
+      - path: .github/workflows/maven.yml
+        demonstrates: The five compat jobs, pinned to kafka-clients 4.4.0 and marked continue-on-error.
+      - path: docs/solutions/best-practices/a-compat-lane-that-recompiles-cannot-see-a-class-that-moved-after-the-jar-was-built-2026-12-19.md
+        demonstrates: Why a recompiling lane cannot see the failure, and the control run on master that reproduced it.
+      - path: parallel-consumer-core/src/test/java/bz/stub/parallelconsumer/ArchitectureTest.java
+        demonstrates: noDependencyOnKafkaInternalUtils fails on any main-code dependency on org.apache.kafka.common.utils other than Time.
 test_harness:
   deterministic_harness:
     claim: The core harness makes ordering, commit and bounded-concurrency assertions causal rather than wall-clock guesses.
