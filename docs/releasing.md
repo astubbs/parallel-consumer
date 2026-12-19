@@ -1,6 +1,6 @@
 # Releasing, and generating the release notes
 
-How a release is cut, and how `CHANGELOG.adoc`'s section for it is written. AGENTS.md carries the
+How a release is cut, and how `CHANGELOG.md`'s section for it is written. AGENTS.md carries the
 one rule every agent needs - **a PR never adds a changelog entry** - because that one binds work
 that has nothing else to do with releasing. Everything else is here.
 
@@ -38,7 +38,9 @@ Workflows: `release.yml` (release), `publish.yml` (snapshot-only).
 
 ## What state a changelog section is in
 
-`CHANGELOG.adoc` holds the release notes. **Nothing about it is a per-PR chore.**
+`CHANGELOG.md` holds the release notes, in Markdown - the release page body is the `## <version>` section
+verbatim, extracted by `release.yml` before it tags anything, and a missing or empty section fails the
+run. **Nothing about it is a per-PR chore.**
 **Release-time generation is in effect now, and it covers `0.6.0.0` itself.** "Frozen" below is a
 statement about *text already written in the file* - leave it alone - and never a claim that some
 release's published notes are settled. What state a section is in follows from whether its release
@@ -46,14 +48,14 @@ has **shipped**:
 
 | Section | State |
 |---|---|
-| `== 0.5.x` and below | Hand-written legacy from before the fork, and shipped. **Frozen.** |
-| `== 0.6.0.0` - the release being cut | **Not shipped, so not settled.** Whatever sits under this heading now is working text. It will be **regenerated at release time from `git log <last-tag>..HEAD`**, replacing what is there, and frozen only once 0.6.0.0 ships. |
+| `## 0.5.x` and below | Hand-written legacy from before the fork, and shipped. **Frozen.** |
+| `## 0.6.0.0` - the release being cut | **Generated on 2026-09-09 for the tag, from the commit log and the release notes in `docs/inflight/`, and frozen once 0.6.0.0 ships.** Until the tag, the one edit it takes is a correction for work that lands after generation. |
 | Every release after it | Same treatment: generated when that release is cut, frozen once it ships. |
 
 Two readings this rules out. **`0.6.0.0` is not on the hand-written side of the line** - generation
-does not start at some later release. And **the current contents of `== 0.6.0.0` are not what v6
-will publish** - do not cite them as the release notes, and do not treat the section as appendable
-just because the release has not gone out. It is not yours to add to *or* to trust.
+does not start at some later release. And **the section is not appendable** just because the release
+has not gone out: it was generated once, on 2026-09-09, and a fix merging between that and the tag
+earns a correction to the generated text, not a per-PR entry. It is not yours to add to.
 
 The policy removes the file that every PR used to touch - it appeared in 30 of the last 30 master
 commits, dragging the generated `README.adoc` with it - and removes the ordering problem where an
@@ -66,10 +68,92 @@ says what changed and, where it matters to a user, what it changed *for them*; t
 experiment and the rejected alternatives in the body. A good commit message is now doing double
 duty, which is a reason to keep writing them properly rather than a new process.
 
+## Label the issue with the release it ships in
+
+**When work lands, put the release's version label on its issue** - `0.6.0.0` today. Nothing enforces
+this, and the failure is silent: the work ships, the changelog entry gets written from the commit log,
+and only the label is missing, so nothing looks wrong until someone asks the tracker what went into
+the release. astubbs#209 shipped in 0.6.0.0 unlabelled and was caught by hand afterwards.
+
+**The label is the exact version string, not a `v`-prefixed short form.** There is no `v6` label, so
+`gh issue list --label v6` returns nothing - which reads as "no issues in this release" rather than as
+a bad query. The right search is:
+
+```bash
+gh issue list -R astubbs/parallel-consumer --state all --label 0.6.0.0 --limit 200
+gh pr list    -R astubbs/parallel-consumer --state all --label 0.6.0.0 --limit 200
+```
+
+**Two labelling schemes coexist, and they answer different questions.** The version label
+(`0.6.0.0`) says *this is targeted at that release* - that is its own description, and it sits on open
+issues as well as closed ones, so it marks intent rather than delivery. Reconcile it against what
+actually shipped at release time rather than trusting it as a manifest. It is carried by both issues
+and PRs. The relative
+labels (`next-feature-release`, `next-breaking-release`, `next-patch-release`) say *this is queued for
+whichever release comes next* and are used on issues only. Queue with the relative label while the
+work is pending; add the version label when it lands. At release time the version label is the one to
+search - the relative ones move as releases cut, so they cannot tell you what a *past* release
+contained.
+
+This is a convenience, not the record. `CHANGELOG.md` and the commit log remain the source of
+truth, and a missing label never makes a release wrong - it makes it harder to audit.
+
+## Groom the notes before you decide what the release waits on
+
+Run the vetting sweep in [`docs/grooming.md`](grooming.md) first. The release is gated on the bugs
+that are already open, and `docs/inflight/` is where those are recorded - a note nobody has re-read
+since it was written is as likely to describe a fixed defect as a live one. The sweep's last output
+is the gating list, in `docs/inflight/process-candidate-ranking.md`; that is what the "is it ready?"
+question is answered from.
+
+## Post the drafted issue responses before you freeze the section
+
+`docs/inflight/issue-response-<NNN>.md` files accumulate as PRs land - each one written by whoever
+did the work, at the time they still had the context. **One sweep posts them, together**, which is
+the point: read as a set, they get a common account of what shipped rather than N replies written
+weeks apart from re-mined commit logs.
+
+```bash
+ls docs/inflight/issue-response-*.md
+```
+
+Post each to its issue, then `git rm` it - **posting is what deletes a draft, not merging**, and
+`docs/inflight/AGENTS.md` owns that rule and the incident behind it. Re-read each one against what
+actually shipped before posting: a draft written against a PR can be overtaken by a later change,
+and this is the last point where that is cheap to notice.
+
+## On the day: what the 0.6.0.0 burn-down learned
+
+Folded in from the retired `release-v6-scope.md` when the tag was cut, because each was learned the
+hard way and none is enforced:
+
+- **`README.adoc` is generated - never hand-edit it.** Edit `src/docs/README_TEMPLATE.adoc` and
+  regenerate with `./mvnw -N asciidoc-template:build`. A PR that touches only the template has
+  silently not changed the published README.
+- **The changelog's release section is the highest-collision file in the repo once it is being
+  finalised.** Anything that merges after the section is written, with a release-note line, has to be
+  folded into the section by hand before the tag; when agents work in parallel, exactly one holds
+  that file.
+- **Reread the README's trademark attribution against the Apache Software Foundation's third-party
+  naming guidance**, and confirm no "licensed for use" claim has crept back in - the 2026-08-11
+  branding rename put the Foundation's licensee boilerplate there for a licence nobody holds
+  (astubbs#495 removed it).
+- **A dependency version in prose drifts silently.** A Dependabot group bump moved `kafka.version`
+  after the notes named it; re-read the `### Dependencies` section against `pom.xml` immediately
+  before cutting, not weeks earlier.
+- **The published release page is edited by hand after the tag, and the changelog follows it.** The
+  page is what people read; a correction made there is made in `CHANGELOG.md` in the same sitting
+  (astubbs#509 is the worked example), so the two never disagree.
+
 ## At release time
 
-An agent reads `git log <last-tag>..HEAD` - full messages, not just subjects - and drafts the
-release section. The judgement it applies, and that a human should re-apply before freezing:
+**The mechanism is undecided, and this document should not pretend otherwise.** What is settled is
+only that the section is *generated at release time* rather than accumulated per-PR. The likely shape
+is an agent drafting it close to the release from the commit log, but nothing about that is fixed, so
+do not build tooling against it or cite it as the process.
+
+What IS durable is the **judgement** applied when the section is written, whoever or whatever writes
+it - and a human should re-apply it before freezing:
 
 - **The entry test.** Can a *user or operator* observe this without reading our repo - API,
   behaviour, performance, logs and metrics, or the published artifact? If not, it gets no entry.
@@ -82,19 +166,19 @@ release section. The judgement it applies, and that a human should re-apply befo
 - **Assemble as a set, not one commit at a time.** Merge related commits into a single entry, drop
   what turned out not to matter, and rewrite for someone who was not there. This is the part a
   per-PR entry could never do.
-- **One `=== Build & CI` entry for the whole release** - a short bullet list of the big hitters
+- **One `### Build & CI` entry for the whole release** - a short bullet list of the big hitters
   (quarantine lane, chaos suite, mutation testing) that tells a reader how carefully the library is
   tested, with the detail left to the log.
-- **Sections:** `=== Breaking`, `=== Improvements`, `=== Fixes`, `=== Dependencies`, `=== Examples`,
-  `=== Build & CI`.
-- **Reference convention inside `CHANGELOG.adoc` only:** a bare `#NN` is this fork, `upstream #NN`
+- **Sections:** `### Breaking`, `### Improvements`, `### Fixes`, `### Dependencies`, `### Examples`,
+  `### Build & CI`.
+- **Reference convention inside `CHANGELOG.md` only:** a bare `#NN` is this fork, `upstream #NN`
   is confluentinc; make issue links explicit (`.../issues/NN[#NN]`), since GitHub numbers issues and
   PRs from one sequence. The file is in the issue-reference gate's `EXEMPT_PATHS` for this reason -
   everywhere else, [`docs/issue-references.md`](issue-references.md) applies.
 
-## The `PR Checklist` changelog gate is a different, narrower check
+## The `repo: hygiene` changelog gate is a different, narrower check
 
-`.github/scripts/changelog-ref-gate.js` fails a human PR that adds a `CHANGELOG.adoc` bullet under
+`.github/scripts/changelog-ref-gate.js` fails a human PR that adds a `CHANGELOG.md` bullet under
 `Breaking`, `Improvements`, `Fixes` or `Examples` without an explicit `/issues/NN` link. **Do not
 read a green gate as compliance with the no-entries rule** - it is neither a subset nor a superset
 of it, and it is not dormant:
@@ -107,7 +191,7 @@ of it, and it is not dormant:
   is what `changelog-ref: N/A - <reason>` on its own line in the PR body is for; the workflow names
   this case explicitly.
 - PRs **do** still touch the file. astubbs#51, astubbs#57, astubbs#105 and astubbs#106 were all open
-  before this policy landed and all modify `CHANGELOG.adoc`; every PR predating the policy is in the
+  before this policy landed and all modify `CHANGELOG.md`; every PR predating the policy is in the
   same position.
 
 So the gate enforces the *citation convention* on entries, and a human author and reviewer enforce

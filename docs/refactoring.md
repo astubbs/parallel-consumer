@@ -1,14 +1,33 @@
 # Refactoring backlog
 
-This doc owns the deferred-work backlog - internal refactors, the release-gated breaking-change
-queue, and `TODO`/`FIXME`/`XXX` triage. AGENTS.md routes here and keeps only the one-line rule.
+This doc owns the **lightweight** refactor list - refactors too small to deserve their own
+`docs/inflight/` note - plus the release-gated breaking-change queue and `TODO`/`FIXME`/`XXX`
+triage. AGENTS.md routes here and keeps only the one-line rule.
 
-Deferred internal refactors - improvements noticed while working that are too big
-or too risky to fold into the change at hand, to be picked up **when things are
-quiet**. This is a solo-maintainer backlog, not an issue tracker: entries live
-here (versioned, greppable, zero per-item ceremony) instead of as GitHub issues.
+An entry is a line or two: no owner, no tags, no state. Improvements noticed while working that are
+too big or too risky to fold into the change at hand, to be picked up **when things are quiet**. This
+is a solo-maintainer list, not an issue tracker: entries live here (versioned, greppable, zero
+per-item ceremony) instead of as GitHub issues.
 
-**This is the index for all refactor work.** It also catalogues the abandoned
+**"When things are quiet" is now measurable, for the few entries big enough to be worth measuring.**
+`bin/refactor-candidates.json` lists those files with a per-file threshold, and
+`node bin/inflight.mjs refactor-window` reports whether any large in-flight change stands on one -
+naming the branch to land if the answer is no. Two hooks deliver it unasked, so nobody has to
+remember to ask. Worked example: [`docs/inflight-tool.md`](inflight-tool.md).
+
+**This document stays the editorial owner of *why* each of those should be decomposed**, and its
+entries below carry the full case. The config owns only what the signal needs, plus **the one line
+an agent is shown mid-edit** - that hint is the config's, so the two do not state the same fact
+twice. Adding a candidate there without an entry here leaves a machine that knows to nag and a
+reader who cannot find out what for.
+
+**The axis is weight, not timing.** The moment an entry acquires a decision, a blocker, or evidence
+worth keeping, it has outgrown this file: promote it to a `docs/inflight/` note and delete the line in
+the same commit - neither file may state it twice.
+[`docs/inflight/AGENTS.md`](inflight/AGENTS.md) owns that boundary. Being here says nothing about
+*when* the work happens, and work decided to happen later is **not** moved here from a note.
+
+**This is the index for the small refactor work, and for the archive below.** It also catalogues the abandoned
 draft branches and prior closed PRs so their ideas aren't lost - each with what it
 did, whether it's still relevant, and any linked issue. Why so many draft-looking
 branches? This fork was never meant to be the project's primary - it was astubbs's
@@ -57,13 +76,30 @@ at as of the seed date (` @abcdef12`); re-resolve if a branch has since moved.
 
 ---
 
+- **`JStreamParallelEoSStreamProcessor`'s javadoc overstates one guarantee.** It says queued results
+  are delivered rather than discarded, which holds for an ordinary close but not for the
+  `shutdownNow()` branch: that can make `isClosedOrFailed()` true while a worker can still enqueue, so
+  a result produced in that window is dropped. Narrow the sentence to the path it actually covers, or
+  make the branch match the claim. From astubbs#116, which stated it in the PR rather than the code.
+
 ## Breaking changes queued for next major version
 
-API/behaviour changes that are ready in principle but must wait for a major-version
-bump (current line is 0.6.x). Unlike the internal refactors below - which are
-non-breaking and can land any time - these change the public, user-visible surface,
-so they are **release-gated**: do not fold them into a minor/patch. Collected here
-so a major-release prep can action them in one pass.
+**The gate is currently OPEN: `0.6.0.0` is that major, it is unreleased, and it is the release being
+cut right now.** It already carries a `### Breaking` section in `CHANGELOG.md` (the `bz.stub`
+package rename), so the items below are **not** waiting for some future bump - this is the pass they
+were collected for, and work that lands now lands in the right release.
+
+Do not read "queued for next major" as "not yet". Check
+[`CHANGELOG.md`](../CHANGELOG.md) for whether the top section is still marked `(unreleased)`
+before deciding a breaking change must wait: while it is, the gate is open. It closes when 0.6.0.0
+ships, and then this section starts accruing for the release after it.
+
+These change the public, user-visible surface, so they still may not be folded into a **minor or
+patch** - that is what release-gating means, and it is the only thing it means. Unlike the internal
+refactors below, which are non-breaking and can land at any point in any line.
+
+**An entry is deleted in the PR that lands it**, because the commit message carries the release-note
+content and this section only lists what is still queued.
 
 - **Remove the deprecated `commitInterval` options** - `public void setTimeBetweenCommits` /
   `public Duration getTimeBetweenCommits` in `internal/AbstractParallelEoSStreamProcessor.java`.
@@ -71,10 +107,35 @@ so a major-release prep can action them in one pass.
   (`public void setCommitInterval`, `private final Duration defaultMessageRetryDelay`,
   `isUsingTransactionalProducer`) **and retire the temporary Kafka-compat work-around flag**
   (`ignoreReflectiveAccessExceptionsForAutoCommitDisabledCheck`) - `ParallelConsumerOptions.java`.
-- **Remove the JStream API** (deprecate first) - design ref
-  `origin/refactor/deprecate-jstream` @8a8f6508.
+- ~~**Remove the JStream API** (deprecate first)~~ - **WITHDRAWN 2026-09-03, owner's call.** The
+  removal was queued while the API was broken in the way above; deprecating something because it does
+  not work is a different argument from deprecating something that does. It works now, so it stays,
+  and astubbs#116 removed the deprecation it had added to all four types. Design ref
+  the archive tag `archive/refactor/deprecate-jstream` (branch deleted 2026-09-03) is kept for whoever
+  revisits the question on its merits.
 - **Rename the enum to the standard pattern** (public enum rename) -
   `origin/refactor/minor-changes` @193bbf80.
+- **Rehome `LongPollingMockConsumer` out of `bz.stub.parallelconsumer.internal.utils`.** astubbs#159 /
+  confluentinc#526 moved it from the test-jar into the main artefact, so downstream users get it by
+  deleting a `<classifier>tests</classifier>` dependency. That move left the package alone, but
+  **leaving it alone is no longer an argument for anything**: the fork's `io.confluent.*` ->
+  `bz.stub.*` rename already forces every downstream user to rewrite the import, for reasons that
+  have nothing to do with this class. The FQN-stability case for the current home is spent, and
+  `internal` in the name now says out loud that a supported test-support class is in the wrong place.
+  It should go to `bz.stub.parallelconsumer.testing`, or into its own `parallel-consumer-test-support`
+  module (the `kafka-streams-test-utils` shape). The old plan was to defer it to the
+  confluentinc#271 package restructure so users were not migrated twice - **re-read that against the
+  open gate above**: 0.6.0.0 is the release carrying the `bz.stub` rename, so doing the rehome in it
+  is one migration rather than two, and deferring it past 0.6.0.0 is what now costs a second one.
+- **`KafkaTestUtils` is the next thing standing between downstream users and the test-jar.**
+  astubbs#159 moved `LongPollingMockConsumer` into the main artefact, but that was a prerequisite,
+  not a fix: eight poms still declare `<classifier>tests</classifier>` because their test sources
+  still reach for `KafkaTestUtils`, `AbstractParallelEoSStreamProcessorTestBase` and
+  `LongPollingMockConsumerSubject`. The Truth subject is the one that cannot simply move - it
+  extends `com.google.common.truth.Subject`, so publishing it would promote `com.google.truth` from
+  `test` to `compile` for every downstream user, which is the cost astubbs#159 was careful not to
+  incur. `KafkaTestUtils` has no such constraint and is the largest remaining reason the classifier
+  exists, so it is where anyone actually closing confluentinc#162 / confluentinc#861 should start.
 - **Evaluate for breakage at the bump:** adopt `@ParametersAreNonnullByDefault`
   (`origin/improvements/nonnull-default` @684c02a0) and add a JPMS `module-info`
   (`origin/improvements/module-info` @d74f5e8b) - both tighten the published
@@ -117,6 +178,96 @@ diagnosing the mirror rather than while reading the file:
 Large, mostly interdependent, several **undecided**. Most trace to confluentinc#200.
 Do not start one casually.
 
+### `corpusIndex` lists each distinct docs tree with one `ls-tree` - the next lever is unpulled
+
+`bin/lib/notes.mjs` resolves every ref's `docs/` tree in one `cat-file --batch-check` and lists each
+distinct tree once, which is what brought the session-start hook back inside its budget. If a
+measurement ever asks for more, the next lever is parsing the distinct trees through one batched
+`cat-file` per depth instead of one `ls-tree` per tree. Not pulled: `node bin/inflight.mjs --perf docs`
+prints the figures, and none demands it.
+
+### `formatRank` moves to `rank-views.mjs` when a second rank-family command lands
+
+`bin/lib/views.mjs` grew by a third when `rank` arrived, making it the second-largest file in
+`bin/lib`. **The trigger is a second command in the family, not the size.** Its stated boundary -
+render strings, run no git, decide no exit code - is intact, and `refsText`/`scopeLine` are shared
+with `docsShape` on purpose, so moving them would recreate the duplication the file exists to
+prevent. The `docs-views.mjs` split earned its place because docs is *several* formatters; every
+other command's single formatter still lives here, so moving `rank` alone makes it the odd one out.
+When the second one arrives, take `formatRank` with it and import the shared helpers one way.
+
+### The JDK-and-Maven-cache setup block is repeated across `maven.yml`, and no detector can see it
+
+`prepare-deps`, `test`, `test-kafka-compat`, `scan`, `mutation`, `static` and `build` each open with
+the same three steps: `actions/checkout`, `actions/setup-java` on Temurin 17, and an
+`actions/cache/restore` keyed `setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}` with the
+bare prefix as its `restore-keys` fallback. Two arrived with the 2026-09-07 job folds, which gave
+`scan: repo` and `static: analysis` a build dependency they did not have before, and `mutation`
+carries its own again since astubbs#463 un-folded the PIT lane. `.github/actions/` does not exist,
+so there is no composite action to point them at.
+
+The cost is drift: the cache key and its fallback must agree in every one of them, and the file's own
+header forbids `setup-java`'s built-in `cache: maven` because its immutable keys can freeze an
+incomplete cache. A hand-maintained copy per job of a rule that must not vary is the shape that
+produces a silently wrong one.
+
+**Neither duplication engine will ever report this, and the reason is worth keeping.** `dups: clones`
+runs two engines over the whole repo. PMD CPD's language auto-detect is winner-take-all, Java wins on
+file count, and YAML is not CPD-mappable at all - so CPD never reads a workflow. jscpd *is*
+language-agnostic and does read them: pointed at `.github/workflows` it finds real clones, including
+`claude.yml` against `claude-code-review-dispatch.yml`, which is the single pair it reports at the
+job's own default of 50 minimum tokens. Pointed at `maven.yml` alone it finds **nothing, at any
+threshold down to 20 tokens**, because each copy of the block has *different explanatory comments
+interleaved between its steps*: strip the comments and the six are identical, leave them in and the
+token streams differ. The block is also only about 40 tokens, under the default 50.
+
+That is the capability half of
+[`docs/solutions/workflow-issues/duplication-scanners-do-not-look-where-agents-duplicate-2026-08-12.md`](solutions/workflow-issues/duplication-scanners-do-not-look-where-agents-duplicate-2026-08-12.md),
+which diagnosed both scope and capability. The scope half was fixed when the scan widened to the
+whole repo; this is the half that survived it.
+
+**A second instance of the same fix**, recorded together because one composite-action decision
+settles both: the five OSS Index audit steps now exist in `maven.yml` (the per-PR run) and in
+`dependency-audit.yml` (the schedule and dispatch), with a "change both, or neither" note in each
+header. That note is an admission that the mechanism is missing.
+
+**Deliberately not done in astubbs/parallel-consumer#457**, which introduced two of the copies. That
+PR already rewrites every workflow and owes ten ruleset edits at merge; its whole risk is a check
+quietly ceasing to run, and introducing a mechanism the repo has never used, in the files it is
+already rewriting, widens exactly that blast radius. The duplication is stable and commented, so it
+keeps.
+
+### The portable-mtime probe exists three times
+
+`hook_file_mtime` in `.claude/hooks/lib/hook-common.sh`, `_mtime` in
+`.claude/hooks/check-merge-outstanding-work.sh`, and `_mtime` in `bin/check-pr-ready.sh` are the same
+GNU-vs-BSD `stat` probe. The shared one was added for the two push hooks; the other two predate it.
+
+**The trap, so a consolidation does not introduce a bug while removing a duplicate:**
+`check-merge-outstanding-work.sh` runs under `set -e`, where a failing `stat` without `|| true`
+aborts the script instead of reaching its documented fail-closed branch. `hook_file_mtime` already
+carries `|| true` on both arms for exactly this, so it is safe to point the other two at - but point
+them, do not copy them back.
+
+### JUnit tag resolution is implemented twice, in two languages, from one rule
+
+`bin/lib/compiled-classes.mjs` (the integration shard's completeness guard) and
+`TransactionalClaimCoverageTest.effectiveTagsOf` (the transactional claim register) both answer "which
+tags would JUnit apply to this test?", and both had to get the same three cases right: a tag on the
+method, a tag on the class, and a tag reached only through a meta-annotation such as `@Quarantined`,
+which is a `@Tag` carrier rather than a `@Tag`. They arrived independently, days apart, and agree.
+
+**Not a consolidation candidate, which is why it is written down rather than queued.** One reads
+`javap` output from Node before any JVM starts; the other resolves annotations inside a running test
+JVM through JUnit's own `AnnotationSupport`. Neither can call the other, and re-deriving the rule in a
+shared place would produce a third implementation rather than removing one.
+
+What is worth doing, if either is ever changed: change both, or record why not. The rule they encode
+is JUnit's, not this repo's, so it moves only when JUnit's does - but a fix applied to one and not the
+other leaves two answers to one question, and each is load-bearing for a different gate. The failure
+is silent in both directions: a guard that under-reads tags reports coverage it does not have, and one
+that over-reads them excuses a test that really runs.
+
 ### Thread model: eliminate the separate poller thread (MASSIVE, UNDECIDED)
 *Mirror: [#142](https://github.com/astubbs/parallel-consumer/issues/142) · orphaned implementation in [confluentinc PR #270](https://github.com/confluentinc/parallel-consumer/pull/270), closed unmerged in the 2023-06-15 sweep.*
 - **confluentinc#200** - "Consider a shared-nothing architecture, to reduce thread
@@ -128,15 +279,103 @@ Do not start one casually.
   blocking poll when work arrives), `origin/improvements/poller-bus-actor` @b1598f21 (poller
   as an actor), `origin/improvements/rebalance-messages` @49e977bf (rebalance via messages),
   `origin/refactor/control-loop` @c3a0f28a, `origin/refactor/extract-controller` @25db90e3 (extract a
-  `SubscriptionHandler` interface, pull Poll up), `origin/refactor/infinite-retry` @80feb470
+  `SubscriptionHandler` interface, pull Poll up), `origin/refactor/controller-extract-base` @540b0b9a5
+  (extract-controller's base - MockConsumer-with-PC demonstration; missed by every earlier
+  catalogue, added by the 2026-08-17 branch audit), `origin/refactor/infinite-retry` @80feb470
   (move timeout-retry into the controller; poller just forwards the error),
-  `origin/refactor/function-runner` @3fd8caac, `origin/massive-refactor` @f96e0bc4 (the umbrella attempt).
+  `origin/refactor/function-runner` @3fd8caac, `origin/massive-refactor` @f96e0bc4 (the umbrella attempt),
+  `origin/move-cons-to-pc` @9dc92e51c ("Move consumer back to PC wrapped for thread safety, so commits
+  are in line with control" - 2020-12-03, **the earliest attempt**, three weeks after the mode split;
+  comments out `BrokerPollSystem`'s `committer`, `maybeCloseConsumer` and `isResponsibleForCommits` so
+  control commits directly. Surfaced by the 2026-08-18 archaeology; missed by the 2026-08-17 branch
+  audit. The record does not say why it stopped).
+  Registered in the manifest as `refactor-thread-model-god-class` (this doc stays the editorial owner).
 
-### Decompose the God class - `AbstractParallelEoSStreamProcessor` (1533 lines)
+### Annotate every fixed race with `@GuardedBy`, as you fix it
+
+- **Owned by
+  [`parallel-consumer-core/src/main/java/bz/stub/parallelconsumer/AGENTS.md`](../parallel-consumer-core/src/main/java/bz/stub/parallelconsumer/AGENTS.md)**,
+  which arrives automatically when you edit a file in the engine - the moment the rule applies. A
+  backlog entry is consulted; that one fires. Kept here as a pointer only, because this list is where
+  somebody browsing debt will look for it.
+- The short version: Error Prone's `GuardedBy` check is on at ERROR and examines nothing, because the
+  codebase contains no annotation. Every detector here is discovery and none prevents regression, so
+  the annotation is what makes a fix permanent - write it with the fix.
+
+### `ProducerManager.ProducingLock` is the retry-queue iterator's shape, undeclared (SMALL, but establish the premise first)
+
+- Found by the defect-class sweep at astubbs#433's merge prep, which declared and asserted the same
+  shape on `RetryQueue.RetryQueueIterator`. `ProducingLock` wraps a `ReentrantReadWriteLock.ReadLock`
+  taken in `acquireProduceLock` and released by whoever calls its `unlock()`, so the same constraint
+  applies: a read lock may only be released by its holder, and an escaped one cannot be released at
+  all - which its own javadoc already describes the cost of, "the same permanent block on the next
+  commit's write-lock acquisition".
+- The recipe is `@ThreadConfined(ThreadConfined.ANY)` plus an owning-thread assertion, per
+  `parallel-consumer-core/src/main/java/bz/stub/parallelconsumer/AGENTS.md`. **Do not apply it
+  blind**: the premise is that the acquirer is always the releaser, and that is exactly what was
+  wrong about `lastCommitTime`. The lock is taken on a worker thread in
+  `ParallelEoSStreamProcessor`, stored on the `PollContextInternal`, and released through that
+  context - so establish which thread performs the release before declaring anything. If it can
+  differ, that is a defect and not a tidy-up, and it becomes a note rather than this line.
+
+### Make the commit/close ownership polymorphism official - an interface, not a rename (SMALL, do any time)
+*Independent of the thread-model work below/above. No behaviour change, but do not file this as
+cosmetic - see the last bullet.*
+- `isResponsibleForCommits()` exists on **both** `BrokerPollSystem` and
+  `AbstractParallelEoSStreamProcessor`, with identical javadoc, and they are an **XOR over commit
+  mode**: `committer.isPresent()` is true iff consumer-commit mode, `committer instanceof
+  ProducerManager` is true iff transactional. Exactly one thread closes the consumer.
+- **Both ask the same question** - "am I the component that commits, and therefore closes the
+  consumer?" - and only the answer differs per component. That is polymorphism, expressed as two
+  unrelated private methods that happen to share a name. Nothing declares them halves of one decision.
+- **Fix: give them a common interface** - one method, one javadoc, two implementors - so the
+  relationship is declared rather than inferred. A rename alone only documents the trap more loudly.
+- **Then enforce the invariant instead of describing it**: with a shared type, "exactly one
+  implementor returns true for a given configuration" becomes assertable at construction. Today it is
+  a property nobody can state, which is precisely how it survived unexamined since 2020.
+- **Why this is not cosmetic.** A 2026 investigation read the two as contradictory, concluded the
+  subsystems disagreed, and proposed "reconciling" them - a fix to a non-bug. They have never
+  disagreed and neither has been edited since 2020. Names are the interface that humans *and coding
+  agents* read to infer intent; a misleading one produced a wrong plan before any code was touched.
+- Background and the full commit record:
+  `docs/solutions/architecture-patterns/two-threads-one-consumer-why-the-commit-seam-keeps-deadlocking.md`.
+
+### Decompose the God class - `AbstractParallelEoSStreamProcessor`
 - Control loop + lifecycle/state machine + commit orchestration + threading +
   rebalance listener + deprecated options in one class. Design ref: draft
-  `confluentinc#488`. Branch `origin/refactor/state-machine` @8f90da8a (extract the lifecycle
-  state machine). Do alongside the [confluentinc#200](https://github.com/confluentinc/parallel-consumer/issues/200) (mirror astubbs#142) work; high risk.
+  `confluentinc#488`. Do alongside the [confluentinc#200](https://github.com/confluentinc/parallel-consumer/issues/200) (mirror astubbs#142) work; high risk.
+- **Size is deliberately not written down here.** It was recorded as 1533 lines and was still being
+  cited as that after the class had grown by most of a thousand - a stale figure reads as current
+  state forever, and nothing goes red. Ask instead:
+  `wc -l parallel-consumer-core/src/main/java/bz/stub/parallelconsumer/internal/AbstractParallelEoSStreamProcessor.java`
+- **And one argument built on that figure is now falsified, which is worth more than the figure.**
+  `docs/ideation/2026-08-17-actor-collection-revival-ideation.html` reasons from "the file has moved
+  one line in 3.5 years, which is the clearest evidence that branch-shaped goals don't move it", and
+  proposes tracking progress by that line count. Measured 2026-09-03: the class was 1534 lines at
+  that ideation's own date and is over a thousand lines larger now - it moved in a fortnight what the
+  argument said it had not moved in three and a half years. The dated record is left as written, per
+  `docs/citations.md`; the correction belongs here, where the live decision is. It does not weaken the
+  case for decomposing - it inverts the reason. The class is not inert, it is accreting, and a
+  line-count target measures growth this section did not predict rather than progress against it.
+- **Two branches already attempted it, and one of them got much further** (both catalogued in
+  `branch_accounting` in `src/docs/development/upstream-map.yaml`; `bin/inflight.mjs branch <name>`
+  answers from any checkout):
+  - `origin/refactor/state-machine` @8f90da8a - extracts the lifecycle state machine only.
+  - `origin/refactor/control-loop` @c3a0f28ae - **the furthest any attempt reached**: it compiles,
+    with tests migrated and a review pass. It cuts along **`ControlLoop` / `Controller` /
+    `StateMachine` / `PCWorkerPool` / `WorkMailbox`**. Those five names are the useful part: this
+    section argues about *whether* to split without recording what a working split actually cut
+    along, and someone starting fresh would re-derive the seams rather than start from a set that
+    was shown to compile. `origin/refactor/controller-extract-base` was a marker for this work and
+    was deleted 2026-09-03 (an ancestor of master, nothing lost).
+- **Landing this unblocks whole-FILE static analysis, and it can be taken piecemeal.** The
+  new-code analysis profile is scoped to changed *lines* rather than changed *files* purely because
+  of size: touching a class this large would otherwise inherit every latent finding in it. Line
+  scoping is the weaker choice - it misses a finding reported away from the edit that caused it - so
+  each file that comes down to a reviewable size can be promoted to file scoping on its own, without
+  waiting for the whole decomposition.
+  [`docs/inflight/static-analysis-rule-profiles.md`](inflight/static-analysis-rule-profiles.md) owns
+  the profiles and carries the promotion list.
 
 ### Actor / IPC message bus for commits & results
 - Replace shared-state coordination with a lightweight actor/mailbox. Design refs:
@@ -147,8 +386,24 @@ Do not start one casually.
   via actor instead of a blocking `future.get` - relates to draft `confluentinc#356`),
   `origin/improvements/transactions-dont-block` @17f019b8 (non-blocking tx, depends on the
   actor system), `origin/improvements/scheduled-commit` @b6f0a542,
-  `origin/improvements/actor-scheduled` @4db0da0f, `origin/improvements/remove-commit-queue` @381d6997.
+  `origin/improvements/actor-scheduled` @4db0da0f, `origin/improvements/remove-commit-queue` @381d6997,
+  `origin/improvements/poller-bus-actor` @b1598f21 (also listed under the thread-model section
+  above - it carries the *second*, unreconciled actor base: `IActor`/`Actor` + `ActorRef`, vs
+  lambda-actor-bus's `Actor`/`ActorImpl`; its commit d391398f1 records the unification as unfinished).
   Only meaningful as part of the [confluentinc#200](https://github.com/confluentinc/parallel-consumer/issues/200) (mirror astubbs#142) rework.
+  Registered in the manifest as `sweep-2023-actor-ipc` (this doc stays the editorial owner).
+- **A concrete, already-costed first slice: stop signalling the control thread by interrupting it.**
+  `Thread#interrupt` has no payload, so the one bit currently carries four meanings - wake up, stop
+  blocking, shut down, and "your next commit-lock acquisition will throw". Receivers cannot tell
+  which, so the class has accumulated four hand-clears instead of a fix, one of which does not clear
+  and merely warns that it cannot tell. astubbs#296 hit it by adding an ordinary state transition and
+  inheriting a shutdown hazard from a wakeup.
+  `ControllerEventMessage` is already an actor message in all but name and the loop already blocks on
+  its mailbox, so the first slice is small: a payload-free nudge variant, shutdown as a message, and
+  coalescing on an `AtomicBoolean` (clear **before** draining, or a nudge arriving mid-processing is
+  lost). Full design, including which of the five blocking sites a message cannot reach, in
+  [`docs/solutions/workflow-issues/waking-a-thread-by-interrupting-it-2026-08-17.md`](solutions/workflow-issues/waking-a-thread-by-interrupting-it-2026-08-17.md).
+  Belongs with the God-class decomposition above, not before it.
 
 ### Remove static state (unblocks parallel test execution)
 *Mirror: [#131](https://github.com/astubbs/parallel-consumer/issues/131).*
@@ -175,9 +430,90 @@ Do not start one casually.
     `onPartitionsAssigned(Collection<TopicPartition> partitions)` and
     `onPartitionsLost(Collection<TopicPartition> partitions)`) and `ConsumerManager`'s
     `noWakeups`, `erroneousWakups`, `correctPollWakeups` counters.
-  - `AT_STALE_THREAD_WRITE_OF_PRIMITIVE` (3) - primitive written in one thread may not
-    be visible to another: `AbstractParallelEoSStreamProcessor.lastWorkRequestWasFulfilled`,
-    `ConsumerManager.commitRequested`, `RetryQueue.closed`.
+  - `AT_STALE_THREAD_WRITE_OF_PRIMITIVE` - primitive written in one thread may not
+    be visible to another. **Re-derive the membership, do not trust a list here**:
+    `./mvnw --batch-mode -Pci test-compile spotbugs:spotbugs spotbugs:check -Dspotbugs.failOnError=false`
+    and read `parallel-consumer-core/target/spotbugsXml.xml` for that bug type. **Run it exactly as
+    written - it is the `static: spotbugs` step's own command.** `spotbugs:spotbugs` on its own
+    analyses whatever bytecode happens to be under `target/` already: nothing on a clean checkout,
+    stale classes after an edit - and `test-compile` is what puts `target/test-classes` there, which
+    the `includeTests` setting needs. Narrowing with `-pl` and no `-am` reintroduces the missing
+    artefact trap [`docs/building.md`](building.md) owns. **No membership is written
+    here, deliberately** - an enumeration would be one more list to maintain, and the paragraph
+    below is the record of what that cost last time.
+    <!-- file-refs: N/A - the report path above is build output, written by the command on the line before it and absent from a clean checkout -->
+    **This entry was wrong about that membership for a month, in the direction that matters**:
+    it listed two fields and a count, while the analyser named six - three of them in
+    `PartitionState`, the class astubbs#349 was fencing at the time, and one
+    (`ProgressTracker.highestRoundCountSeen`) that no ledger anywhere carried. The signal was
+    present and the record was wrong about it, which is worse than the analyser having been
+    silent. The lane runs `spotbugs:check` with `-Dspotbugs.failOnError=false`, so it annotates
+    and never blocks, and nothing goes red when this paragraph rots - hence the reproduce
+    command above rather than a list to maintain.
+    Fixed and off the list since: `AbstractParallelEoSStreamProcessor.lastWorkRequestWasFulfilled`
+    (`volatile`, astubbs#201), and `PartitionState.allowedMoreRecords` plus
+    `PartitionState.stateChangedSinceCommitStart` (astubbs#469 - the first `volatile` against a
+    jcstress FORBIDDEN arm, the second **not**: it was written by both threads, jcstress measured
+    that the modifier moves the anomaly by nothing, and it collapsed with `dirty` into a monotone
+    completion count. **`volatile` is the fix for a one-writer field, not for a shared one**).
+    `PartitionState.bootstrapPhase` remains, deliberately unwalked - an analyser row is not a
+    diagnosis, and nobody has scoped it.
+    **`RetryQueue.closed` is a FALSE POSITIVE and stays listed for that reason.** The
+    iterator that owns it is `@ThreadConfined(ANY)` with a runtime guard
+    (`assertOnOwningThread`), so there is no second thread to be stale for - it never
+    could be, because the iterator holds a read lock only its opener can release.
+    SpotBugs reads no confinement annotation and will keep reporting it; do not "fix" it
+    with `volatile`, which would assert a sharing that does not exist.
+    **`WorkManager`'s three intake-latch counters are plain on purpose, carry NO
+    `@ThreadConfined`, and must not be "fixed" with `volatile`.** They are
+    `retiredTotalAtLastGateObservation`, `consecutiveLatchedPasses` and `latchReported`.
+    **`observeLoadGateLatch`'s javadoc owns the argument** - which thread touches them,
+    why the usual `@ThreadConfined`-plus-assertion pairing is not applied here, and what
+    a foreign caller would actually cost. What belongs on this list is only that a
+    detector reporting them is expected.
+  - **`PartitionState`'s commit-window pair shares one lifecycle - declare the confinement on both or
+    on neither.** The pair is `offerLastMadeForCommit` (astubbs#470) and `completionCountBeingCommitted`
+    (astubbs#469): both written by `getCommitDataIfDirty()` where a commit window opens, both read by
+    `onOffsetCommitSuccess` where it closes. **`offerLastMadeForCommit`'s javadoc owns the thread model** -
+    which thread writes and reads it in each commit mode, the one `Consumer#close()` hand-over, and why
+    `completionCount`'s `incrementAndGet` being the fence is what keeps the rest plain; it is not restated
+    here, because two copies of a concurrency argument drift and the field is where a reader forms the
+    question. Their modifiers already differ, deliberately and for reasons each javadoc gives:
+    `offerLastMadeForCommit` is plain and **must not be "fixed" with `volatile`**, while
+    `completionCountBeingCommitted` is `volatile` because no single thread is correct to name across the
+    commit modes. What belongs on this list is only the work item: if anyone declares the confinement with
+    `@ThreadConfined` plus a runtime assertion (the `RetryQueue.closed` treatment above), **do the pair
+    together** - annotating one of two fields with the same lifecycle reads as a claim about the other.
+  - **`AT_STALE_THREAD_WRITE` on an OBJECT reference, which no detector fired on - FIXED 2026-08-18
+    on the astubbs#119 branch:**
+    `ConsumerManager.metaCache` (`private ConsumerGroupMetadata metaCache;`) is written by the poll
+    thread in `updateCache()` and read from other threads via `groupMetadata()`, with **no `volatile`
+    and no other happens-before edge**. Its two neighbours in the same class *are* volatile
+    (`pausedPartitionSizeCache`, and `assignmentSizeCache` which astubbs#29 adds), so the omission
+    reads as an oversight rather than a decision. The SpotBugs entry above is
+    `AT_STALE_THREAD_WRITE_OF_**PRIMITIVE**`, which cannot fire on an object reference - which is
+    exactly why this one was never listed.
+    **Why it matters more than the primitives:** `ConsumerGroupMetadata` carries the generation and
+    member IDs, and the control thread passes it to `producer.sendOffsetsToTransaction(...)`, where
+    the broker uses it for **zombie fencing**. A stale generation is the wrong answer to "is this
+    member still legitimate?". In practice the two threads synchronise incidentally through the
+    commit queues and locks, so an edge usually exists - but it is not guaranteed by design.
+    Pre-existing on `master` (from `a3378ed58`, 2021, the AK 2.7 concurrent-access fix); **not**
+    introduced by astubbs#29. Fix is one `volatile`; worth its own small change rather than riding
+    an unrelated PR.
+  - **No SpotBugs rule can be turned on to catch the object-reference case - checked, not assumed.**
+    The full `AT_*` family in spotbugs 4.10.3 is `AT_NONATOMIC_OPERATIONS_ON_SHARED_VARIABLE`,
+    `AT_OPERATION_SEQUENCE_ON_CONCURRENT_ABSTRACTION`, `AT_UNSAFE_RESOURCE_ACCESS_IN_THREAD` and
+    `AT_STALE_THREAD_WRITE_OF_PRIMITIVE`; there is no `..._OF_REFERENCE`. `IS2_INCONSISTENT_SYNC`
+    needs the field to be synchronised *some* of the time (it never is here, so there is no
+    inconsistency to find) and `UG_SYNC_SET_UNSYNC_GET` needs a synchronised setter. Raising
+    `<threshold>` from `Medium` to `Low` cannot surface a detector that does not exist, and
+    `<effort>` is already `Max`. For object references SpotBugs cannot separate "shared across
+    threads, unsynchronised" from an ordinary single-threaded field without escape analysis.
+    **Enforcement option that would work here: an ArchUnit rule** - e.g. every non-final instance
+    field of a class whose values are published for cross-thread reads must be `volatile`, `final`,
+    or an atomic type. The repo already runs ArchUnit (`ArchitectureTest`, `TestConventionRules`), so
+    this is the cheap way to make the invariant fire instead of documenting it.
 - Fix = `AtomicInteger`/`AtomicLong` for the counters and `volatile` for the flags -
   **or** let the thread-model rework above absorb them, since several sit in exactly
   the poll/control-thread coordination it reshapes. Fixing piecemeal now may conflict.
@@ -204,10 +540,35 @@ Do not start one casually.
   encode/decode, drop the consumer dependency, remove the `null` usage. (static-state at
   `todo remove static state manipulation from tests` and
   `todo refactored to constant in the remove statics branch`; see "Remove static state".)
+- The `catch (OffsetDecodingError)` in `loadPartitionStateForAssignment` is unreachable from
+  production. Every undecodable payload now goes through `InvalidOffsetMetadataHandlingPolicy` in
+  `EncodedOffsetPair.decodeToIncompletes` (which uses `OffsetEncoding.maybeDecode`), and the only
+  caller of `OffsetEncoding.decode` - the one site that throws it - is `EncodedOffsetPair.unwrap`,
+  which has test callers only. Either delete the catch or give the checked exception a live thrower;
+  as it stands it documents a recovery route that cannot be taken. Found by the astubbs#162 sweep,
+  which had been told that route was where astubbs#217's recovery landed.
 - `can refactor other options out for analysis only`: prune the "keep multiple encodings for
   comparison" analysis-only code once the encoding choice is settled.
   `question sneaky throws usage` / `enforce max uncommitted`: `sneaky throws` IO handling;
   missing `max-uncommitted < Short.MAX` bound.
+- **astubbs#480 leaves the codec's consumer dependency where it was.** Its first revision bounded
+  every decoded run and bitset by a blocking `consumer.endOffsets(...)` round trip inside the
+  rebalance callback; the rework moved the check off the wire entirely. The codec now only passes
+  the committed offset into `PartitionState`, which settles the loaded map's claim lazily at its
+  first poll batch against a watermark `ConsumerManager` reconstructs without blocking
+  (`position` plus `currentLag`, on the thread that owns the consumer). So the split above does not
+  inherit a ground-truth lookup: the plausibility check already lives outside the codec.
+
+- **The cached-and-shared instance is still only safe by the schedule, not by construction.**
+  Since confluentinc#892 / astubbs#57 the instance is *cached and shared* (per-partition
+  `PartitionState.om` for encoding; one `PartitionStateManager.offsetMapCodecManager` for
+  decode). The `encodingCounters` cache - a final reference - is now a `ConcurrentHashMap`
+  populated with a single `computeIfAbsent`, so its check-then-act no longer depends on the
+  schedule, and the discriminator that made the class safe (`commitLock`, not the identity of any
+  one thread) is recorded on that field. The fields that still do depend on it are the non-final
+  ones: `offsetEncodingTimer`, and the two mutable statics `DefaultMaxMetadataSize` and
+  `forcedCodec` - the last of which the encode path reads on every commit. Re-audit those three if
+  confluentinc#200 parallelises encoding.
 
 ### offsets/OffsetSimultaneousEncoder.java
 - `TODO VERY large offset ranges is slow`: large offset ranges (→ `Integer.MAX_VALUE`) are slow -
@@ -231,22 +592,73 @@ Do not start one casually.
 - `TODO should extend java.lang.Error`: should it extend `java.lang.Error`?
   (exception-hierarchy design)
 
+### state/RetryQueue.java
+
+- **Four `// visible for testing` accessors that no test calls.** `RetryQueue`'s `unique`, `sorted`
+  and `comparator` Lombok `@Getter(AccessLevel.PACKAGE)`s, and `ShardManager`'s `retryQueue` one,
+  have zero callers anywhere in the tree - main, test or integration. Delete them; the comment is
+  documenting an access route nobody uses, and an ArchUnit rule policing a dead accessor would pass
+  vacuously forever (see `docs/inflight/static-archunit-main-code-rules.md`).
+
 ### state/PartitionState.java (715 lines)
+- `getOffsetHighestSequentialSucceeded()` finds the lowest tracked incomplete with
+  `incompleteOffsets.keySet().ceiling(KAFKA_OFFSET_ABSENCE)`, using an offset-absence sentinel as a
+  below-every-offset floor. `firstKey()` guarded by `isEmpty()` says the same thing without borrowing
+  a constant that means something else - found by the sentinel sweep on astubbs#162, where the same
+  constant read as a second meaning was the defect.
 - `Needs to be concurrent because`: concurrent commit-data collection exists only because
   control/poller threads share state - removed under shared-nothing (confluentinc#200).
   `todo refactor use of null shouldn't be needed`: `null` passed to the codec manager
   (confluentinc#233). `visible for legacy testing`: visibility widened for legacy tests.
+- **Draft astubbs#410 reintroduces the publish-then-register order astubbs#370 removed.** Its
+  `restoreCompletedButUncommittedWork` replay loop calls `getShardManager().addWorkContainer(...)`
+  before `addNewIncompleteRecord(record)`, the same order the register-then-publish swap in
+  `maybeRegisterNewPollBatchAsWork` took out - latent for the same reason (control thread, under the
+  producer write lock), and the same defect the moment there is a second selector. Swap the two lines
+  when that PR lands over astubbs#370; the invariant and why it holds are on
+  `maybeRegisterNewPollBatchAsWork`.
+- **`getOffsetToCommit()` is `protected` "visible for testing", so the chaos probes re-derive it.**
+  `InstanceProgressView#localOffsetToCommitOf` computes the same
+  `getOffsetHighestSequentialSucceeded() + 1` because it cannot call the method, and
+  `UncommittedCompletionDetector`'s whole argument rests on the probe reading *exactly* what PC would
+  commit - so a change to this method's definition silently invalidates that gate, and nothing
+  enforces the pair. Widening it to public collapses them; the owner's call, because the chaos suite
+  otherwise declines to widen main-code visibility for a probe. Raised by the automated review on
+  astubbs#491.
 
 ### state/PartitionStateManager.java
+- `incrementPartitionAssignmentEpoch` defaults a missing **epoch** from
+  `PartitionState.KAFKA_OFFSET_ABSENCE`, an **offset** constant. Correct arithmetic (the first epoch
+  becomes 0), wrong vocabulary; the epoch domain wants its own constant or an `Optional`.
 - There was a throwaway `OffsetMapCodecManager` per assignment
   (`todo remove throw away instance creation`, confluentinc#233); PR astubbs#57
   cached it (the `confluentinc#859` leak site), but the broader [confluentinc#233](https://github.com/confluentinc/parallel-consumer/issues/233)
   (mirror astubbs#117) refactor remains.
 
+### state/ShardManager.java
+- The confluentinc#905 `SHARDS_MAX_SIZE` gauge walks every shard queue
+  (`getCountOfWorkTracked()` is `entries.size()`, O(n) on a `ConcurrentSkipListMap`), so each metrics scrape
+  is O(total queued records). It used to duplicate a traversal `SHARDS_SIZE` did as well; `SHARDS_SIZE` now
+  reads the O(1) conservation figure, so this is the only scan left.
+  Negligible now; if it ever matters, a max cannot be conserved the way the total is, so it needs its own
+  design - see
+  **Shard-count caching** under [Performance](#performance) above for the upstream design draft
+  (`confluentinc#530`) and the three abandoned branches that attempted it.
+
 ### state/WorkContainer.java
 *Mirror: [#143](https://github.com/astubbs/parallel-consumer/issues/143) - and see the index above: the field is read by nobody, so deletion beats an enum.*
 - `Instance reference to otherwise static state`: instance field working around static state -
   folds into static-state removal.
+
+### state/WorkManager.java
+- **Rename the `pm` and `sm` fields to `partitionManager` and `shardManager`** - raised by Antony in
+  review on astubbs/parallel-consumer#346. Two-letter names for the two collaborators the class
+  delegates almost everything to, and `pm` is ambiguous across core: it abbreviates
+  `PartitionStateManager` here and `ProducerManager` in `ParallelEoSStreamProcessor`. Not folded into
+  the PR that raised it, because both carry `@Getter(PUBLIC)`, so the rename changes `getPm()`/
+  `getSm()` too and reaches main, unit and integration sources - far outside the one-seam concurrency
+  fix under review there. Do it as its own change, where the diff is legible as a rename.
+  `// TODO(refactor):` markers sit on both fields.
 
 ### internal/AbstractParallelEoSStreamProcessor.java
 - God class (see cross-cutting). `todo move into {@link WorkManager}` (misplaced
@@ -261,36 +673,78 @@ Do not start one casually.
   `DEFAULT_TIMEOUT` into the timeout message, so every such error misstates the wait
   (reports `PT30S` for an actual 10s). Tiny standalone fix + unit test.
 
-### Double-release of the produce lock (transactional poll-and-produce) - OPEN QUESTION
-- `WorkContainer#onPostAddToMailBox` (via `finishProducing`) and
-  `AbstractParallelEoSStreamProcessor#cleanUpContext` (`private void cleanUpContext`) both
-  unconditionally
-  unlock the *same* `PollContextInternal#producingLock`, and nothing resets that
-  `Optional` between them - `cleanUpContext` runs in the enclosing `finally`
-  immediately after the success path already released it. By JDK contract a
-  same-thread second `unlock()` on a `ReentrantReadWriteLock.ReadLock` with zero held
-  read locks throws `IllegalMonitorStateException` - yet no such exception appears in
-  any run, so *something* prevents it and **we do not know what**. Pre-existing, but
-  astubbs#110's fix now drives this path for real (the old mock-context test never did), so
-  it is more exposed than before. Establish which release actually fires and why the
-  second is harmless - or, if it is not, what is swallowing it.
-
 ### internal/ProducerManager.java
 - `private synchronized void syncBeginTransaction` locks on `this` -
   lock-hygiene: a dedicated private lock is safer (same idea as the PCMetrics `confluentinc#859`
   fix); low priority, separate concern. `alternatives to this brute force approach`:
   brute-force transaction-commit retry.
+- **`PCInternalRuntimeException` names the wrong thing at the produce-callback site**, and the cost is
+  rediscovery. `sendCallback` throws it when a send fails in non-transactional mode, but that is an
+  **expected operational state**, not an internal fault. Two different questions decide the scope
+  here, and conflating them has been the recurring error:
+  - **Where is the callback invoked?** On broker-side asynchronous failures too - `ProducerBatch`
+    calls the same `onCompletion`. So the `log.error` fires for effectively every failed send.
+  - **Where can its throw escape?** Only from `KafkaProducer#doSend`'s synchronous
+    `catch (ApiException)` handler. `ProducerBatch` catches and logs whatever the callback throws,
+    so on the asynchronous path the throw is swallowed rather than propagated.
+
+  It is the second question that governs the exception type, since only there is the thrown type
+  observable to a caller. That set is narrower than "any pre-accumulator failure" - a serializer
+  throwing `SerializationException` propagates out of `doSend` without invoking the callback at all -
+  and wider than "oversized records": `RecordTooLargeException` is the case
+  `TransactionalPartialResultSetIT` exercises, while metadata and authorization failures on the same
+  handler (`TimeoutException`, `TopicAuthorizationException`) reach it too. So the type has to cover
+  environment failures as well as bad result records, but only those arriving as an `ApiException`.
+  **Do not model this as "the callback only runs on the synchronous path"** - it runs on both, and a
+  refactor built on that mistake would drop logging for every asynchronous send failure.
+  A name that says "internal" sends every reader, human or agent, to re-derive that whole chain
+  before they can conclude it is ordinary failure handling. It was verified from source and
+  kafka-clients bytecode during astubbs#261 review, and nothing in the code records the answer.
+  - **Preferred, non-breaking:** throw a specific subclass - e.g. `RecordPublishFailedException
+    extends PCInternalRuntimeException` - so existing `catch (PCInternalRuntimeException)` keeps
+    working while the type states the situation. Renaming `PCInternalRuntimeException` itself would
+    be user-visible and belongs in
+    [Breaking changes](#breaking-changes-queued-for-next-major-version) instead; the subclass avoids
+    needing that.
+    - **The subclass alone is not enough, and this is the part that is easy to get wrong.** A
+      synchronous callback failure escapes `produceMessages` into
+      `ParallelEoSStreamProcessor#processAndProduceResults`, whose `catch (Exception e)` immediately
+      rethrows `new PCInternalRuntimeException("Error while waiting for produce results", e)`. The
+      specific type would survive only as a nested cause, so a caller still could not catch it and
+      the observable failure type would be exactly as generic as today. The refactor has to preserve
+      the subtype through that outer wrapper too - rethrow it unchanged, or introduce the specific
+      type at the wrapping point - otherwise it buys nothing beyond a better log line.
+  - **Drive-by while there:** the lambda parameter is bare `exception`. It is the *send* failure, not
+    a user-code exception (those are caught by `runUserFunction`, which wraps the `usersFunction.apply`
+    call made in `runUserFunctionInternal`), so name it `sendFailure`. Do **not** name it after user
+    code - that is the exact confusion this entry exists to stop.
+  - Naming only: it changes no behaviour and waits on nothing. `confluentinc#242` and its PR
+    `confluentinc#291` are precedent for the *shape* but cover the **user function** throwing
+    terminal/retry exceptions, not send-failure classification - see
+    [`docs/inflight/bug-poisoned-transaction-not-aborted-while-running.md`](inflight/bug-poisoned-transaction-not-aborted-while-running.md)
+    for why, and do not re-mirror either.
+
+*Prior art: [confluentinc#291](https://github.com/confluentinc/parallel-consumer/pull/291), closed
+unmerged in the 2023-06-15 sweep · already cited in `src/docs/README_TEMPLATE.adoc`, and worth adding to
+[astubbs#239](https://github.com/astubbs/parallel-consumer/issues/239)'s "Prior work", which names
+[confluentinc#366](https://github.com/confluentinc/parallel-consumer/pull/366) from the same cohort
+but not this.*
 
 ### internal/DynamicLoadFactor.java
 - `private synchronized boolean doStep` locks on `this` - same lock-hygiene note as
   ProducerManager; low priority.
+- The warm-up and cool-down `Duration`s are hard-coded fields with no seam, so
+  stepping to the ceiling for real costs one cool-down per step (minutes for the
+  default 2 -> 100). `LoadFactorCeilingReportingTest` has to assert the terminal
+  state via a subclass because of it. Injecting them (through `PCModule`, with the
+  module's `Clock`) would make the stepping schedule itself testable.
 
 ### internal/ExternalEngine.java
 - `TODO optimise thread usage`: avoid the extra thread (go straight from the control thread).
   `is this method redundant`: method may be redundant now that modules don't use the internal
   threading system.
 
-### ParallelConsumerOptions.java (573 lines)
+### ParallelConsumerOptions.java (627 lines)
 - Accreting deprecated fields (`public void setCommitInterval`,
   `private final Duration defaultMessageRetryDelay`, `isUsingTransactionalProducer`) and the
   `ignoreReflectiveAccessExceptionsForAutoCommitDisabledCheck` temporary
@@ -306,6 +760,39 @@ Do not start one casually.
   implement or drop.
 
 ---
+
+### Test infrastructure - `MockConsumerTestBase` assumes one partition and one key
+
+- **Generalise the harness to take a partition count and a key supplier.** `MockConsumerTestBase`
+  hardcodes `new TopicPartition(topic, 0)` and a single record key, which is right for the six
+  scenarios on it today and wrong for any scenario whose subject is ordering or backlog:
+  `CommitResponseTimeoutSymptomTest` reproduces a reported workload of 1000 keys across 4 partitions
+  under `KEY` ordering, so it repeats the manual rebalance dance rather than inheriting it, and its
+  javadoc says why. Two smaller mismatches come with it: options are built once per class in
+  `@BeforeEach`, so a class needing two option sets must split into subclasses, and the teardown
+  asserts a null failure cause, which a scenario that expects PC to die must override. Doing this
+  means re-verifying the six classes already on the base, which is why it is here rather than folded
+  into the PR that noticed it (astubbs#204).
+
+### Test infrastructure - the `state` package's white-box harness is copied per class
+
+- **The base class now exists; three classes still open with the same lines instead of extending it** -
+  `ShardManagerTest`, `ProcessingShardStaleReplacement909Test`, `ShardAvailableCountOwnershipTest`; grep
+  `PCModuleTestEnv module = mu.getModule()`. `BrokerlessWorkManagerTestBase` holds that wiring once - it
+  lives in `bz.stub.parallelconsumer` with protected fields, so the `state` package extends it fine - and
+  `ShardManagerStaleContainerTest` and `EpochAndRecordsMapRaceTest` are on it (astubbs#375). The three left
+  are not deletions: `ShardAvailableCountOwnershipTest` names its topic constant `TOPIC`, and
+  `ShardManagerTest` also builds a `PartitionState` and declares no `sm`/`pm`, so each needs its own small
+  reconciliation (noticed on astubbs#373).
+
+- **The `ConsumerRecords` / `EpochAndRecordsMap` / `registerWork` idiom is hand-rolled per test** -
+  `git grep -l "new EpochAndRecordsMap" parallel-consumer-core/src/test` lists the state and internal
+  package classes doing it. `ModelUtils#registerOneRecordAndTakeIt` is not a drop-in: it builds its own
+  record and takes the work after `registerWork` returns, which a test whose subject is the ordering
+  *inside* registration cannot use. What is wanted is a `registerOneRecord`-shaped sibling that takes a
+  supplied record and stops at registration, with the take left to the caller. Pre-existing clone class,
+  not one any single branch introduced, which is why the astubbs#370 simplify pass left it here rather
+  than folding it into that PR.
 
 ### Test infrastructure - timing-based waits
 
@@ -411,7 +898,7 @@ Only the items needing a decision are listed here - do not restate the inventory
 - **Three deleted stubs are missing *features*, not missing tests** - record them as issues, never as
   test debt. `poisonPillGoesToDeadLetterQueue`: PC has no dead-letter-queue concept and never has
   (zero DLQ occurrences in any `src/main/java`); tracked as astubbs#149, and already the
-  most-demanded missing feature in `docs/inflight/next-candidates.md`. `maxPerPartition` and
+  most-demanded missing feature in `docs/inflight/process-candidate-ranking.md`. `maxPerPartition` and
   `maxPerTopic`: no per-partition or per-topic in-flight limit exists - `ParallelConsumerOptions` has
   only the global `maxConcurrency`, and `ShardKey` never keys by topic. Nearest tracked: astubbs#160
   and astubbs#236. **They were written as a trio with `maxOverall`, and only the global scope was
@@ -425,21 +912,45 @@ Only the items needing a decision are listed here - do not restate the inventory
   `LoadTest` stays at 4,000: it is untagged, so it runs in the gating lane, and it is already a
   listed member of the load-tightness flake family at that volume.
 
-Not listed as work: `largeNumberOfInstances` is owned by open PR astubbs#29. The three
+Not listed as work: `largeNumberOfInstances` **left the quarantine registry on 2026-09-07** and is not
+tracked here either. Its residual failures were measured as the consumer group protocol under the
+profile's churn rate, so it is a capacity measurement rather than a test that can be red - it carries
+`@Tag("capacity")`, which the required lane excludes and the scheduled `experiments` workflow runs
+([`docs/inflight/test-largenumberofinstances-cannot-gate-a-merge.md`](inflight/test-largenumberofinstances-cannot-gate-a-merge.md)).
+The three
 `@Timeout(60000L)` annotations (`MockConsumerEarlyCloseTest`, `MockConsumerSaslAuthenticationTest`,
 `MockConsumerCommitTimeoutTest`) are owned by open PR astubbs#206, which replaces them with
 `@Timeout(120)` on a shared `MockConsumerTestBase` and adds the assertion
 `MockConsumerEarlyCloseTest` was missing - and **`@Timeout(60)` would have been wrong**, because two
 of those tests wait 45s and 50s internally, so it would have raced them rather than fixing them.
-`ProgressBarTest.width` is a deliberate manual check. Five of the ten deleted stubs (§4 of the audit)
+`ProgressBarTest.width` was a deliberate manual check, and has since been **deleted** - it was the
+last `@Disabled` test on master and the release gate made that the deciding factor (the
+"Release gate: no disabled tests" section of [`docs/inflight/release-0.6.0.0.md`](inflight/release-0.6.0.0.md)
+records why deletion won over the split that was proposed).
+Five of the ten deleted stubs (§4 of the audit)
 are already covered by named enabled tests, and `truncationOnCommit` is obsolete - on-commit
 truncation is structurally unreachable, and the truncation that does exist happens on the bootstrap
 poll and is covered by `PartitionStateCommittedOffsetTest`.
 
 A generated `docs/INACTIVE_TESTS.md` with a `--check` gate (the `bin/todo-index.sh` shape) was
 considered and **deliberately not built**: the previous audit was lost to invisibility, not drift, and
-such a gate would fail the PR Checklist job on any open PR touching a test annotation. Worth
+such a gate would fail the `repo: hygiene` job on any open PR touching a test annotation. Worth
 revisiting once the audit has been in use.
+<!-- file-refs: N/A - names a generated file this entry records as NOT built -->
+
+### Test infrastructure - a logback config nothing loads
+
+`parallel-consumer-examples/parallel-consumer-example-core/src/test/resources/logback-temp-test.xml`
+is dead. Logback loads `logback-test.xml` then `logback.xml`; nothing sets
+`logback.configurationFile`, and a repo-wide grep finds no reference to the file except the comment
+in `bin/check-test-log-config.sh` that records it as dead. So its settings - including
+`bz.stub.parallelconsumer` at `debug` - have never taken effect, and anyone editing it to change that
+module's test output is editing nothing.
+
+Either delete it, or rename it to `logback-test.xml` if its contents were the intent - which is a
+behaviour change for that module's test output and should be decided, not defaulted. Found while
+scoping `bin/check-test-log-config.sh`, which deliberately excludes the examples modules; noted here
+rather than fixed there so the gate's scope stayed one decision.
 
 ### Build - jacoco coverage under forked surefire
 
@@ -448,6 +959,27 @@ revisiting once the audit has been in use.
   CI coverage ever looks wrong, this is the first suspect - give each fork its own exec
   file (`destFile` with `${surefire.forkNumber}`) and add `jacoco:merge` before the report.
 
+### `internal/utils/LongPollingMockConsumer.java` - `NN_NAKED_NOTIFY`
+
+- SpotBugs flags `wakeup()`'s `notifyAll()` as naked. It is a false positive: the loop's guard **is**
+  set immediately before, but as an `AtomicBoolean`, which SpotBugs does not count as a field write.
+- **Moving the class into `src/main` (astubbs#159) does not surface this - it is already visible.**
+  The original reading was that SpotBugs analyses main sources only, so shipping the class in the
+  main artefact would make the finding new. `includeTests` in the root pom's `spotbugs-maven-plugin`
+  configuration ended that. Measured on master with the class still under `src/test`:
+  `./mvnw -pl :parallel-consumer-core -am -DskipTests test-compile spotbugs:spotbugs` reports
+  `NN_NAKED_NOTIFY` at `LongPollingMockConsumer.wakeup`. The move changes the file's source root,
+  not whether it is analysed, so nothing about the finding's visibility is astubbs#202's doing.
+- Fix = demote `statePretendingToLongPoll` to a plain `boolean`. Every read and write of it already
+  happens while holding `this` (`poll`, `wakeup` and `addRecord` are all `synchronized`), so the
+  `AtomicBoolean` buys nothing and misleadingly implies lock-free access. Kept out of astubbs#159 so
+  that it stayed a pure relocation - rewriting the wait/notify state of the mock consumer every unit
+  test depends on, in the same change, would make any later flake ambiguous between the two.
+- Clean up the redundant nesting in the same pass: `poll()` and `wakeup()` are both already
+  `synchronized` methods and each opens a further `synchronized (this)` block inside itself, which
+  locks the monitor it already holds. Harmless (the lock is reentrant) but it is what makes the
+  guard/notify pairing hard to read, and is probably why the `AtomicBoolean` looked necessary.
+
 ### `MockConsumer.groupMetadata()` workaround, duplicated x4
 
 - `CoreAppTest`, `CoreAppMetricsIntegrationTest`, `ReactorAppTest` and `VertxAppTest` each stub
@@ -455,6 +987,80 @@ revisiting once the audit has been in use.
   defect, copy-pasted four times. Not ours to fix, but the duplication is: fold it into one shared
   test helper so it has a single home and disappears in one edit. Re-check on the Kafka 4.x upgrade -
   the behaviour may already have changed.
+
+### The offset-decode test helper, copy-pasted x7
+
+- `deserialiseIncompleteOffsetMapFromBase64` is wrapped by a near-identical private `decode` helper in
+  seven test files across two packages: `OffsetEncoderWidenedRangeRaceTest`,
+  `PartitionStateCommitEncodeShift894Test`, `PartitionStateCommitShiftCompounding894Test`,
+  `PartitionStateLincheckTest`, `OffsetEncodingBackPressureTest`,
+  `WorkManagerOffsetMapCodecManagerTest` and `CommitHistory`. Each is a call plus a debug log. Fold
+  into one shared helper. Surfaced by the duplicate-code bot flagging one pair of them; the pair is
+  not the finding, the seven are. Related but distinct from the racing-double unification tracked in
+  `docs/inflight/bug-torn-read-family.md`, which is about the two `Racing*State` doubles rather than
+  this helper.
+
+### The logback `ListAppender` dance, still inline in `SubmitWorkToPoolShutdownRaceTest`
+
+- **`LogCapture` is the shared helper for capturing a class's log output; convert the last two
+  inline copies onto it and treat it as the only way to do this.**
+  `bz.stub.parallelconsumer.internal.utils.LogCapture` attaches the appender, raises the level for
+  the duration and restores both on close - and its javadoc owns the two hazards of raising a
+  JVM-shared logger, which an inline copy silently reproduces without them.
+  `SubmitWorkToPoolShutdownRaceTest` still builds its own twice (grep `new ListAppender` there); its
+  `getThrowableProxy()` filtering is already covered by `LogCapture.events()`, so no widening of the
+  helper is needed.
+
+### Test infrastructure - `RandomUtils.nextInt()` is deprecated, and every chaos topic name uses it
+
+- **Replace the deprecated `org.apache.commons.lang3.RandomUtils.nextInt()` used to make a unique
+  topic name.** Four call sites, all in `integrationTests/chaostests` (grep `RandomUtils.nextInt()`),
+  and `-Xlint:all` warns on each. Do all four together or none: fixing one leaves a file that reads
+  as the odd one out, which is why the soak scenario that surfaced the warning deliberately did not.
+
+### Cross-module test clones (the file-similarity backlog behind astubbs#40)
+
+Deferred half of [#40](https://github.com/astubbs/parallel-consumer/issues/40). Its first half - the
+`MockConsumer*` family - is done: they now share `MockConsumerTestBase`. The audit of the rest of the
+tree found the remaining high-similarity pairs are overwhelmingly **cross-module clones**, which is a
+different and much larger job, because deduplicating them means a generified test base in core's
+test-jar that each module parameterises with its own processor type. Ranked, with a verdict, so the
+next reader does not re-derive the list.
+
+Every figure below is **measured**, off the `duplicate-code-detection-tool` report CI posted on
+astubbs/parallel-consumer#206, and quoted as a band for the same reason the `MockConsumer*Test` figures are: the measure is
+corpus-relative, so decimals drift on merges that touch none of these files. Nothing here is
+estimated from reading the source - an earlier draft of this section was, and every one of its five
+numbers was wrong, by 7 to 48 points.
+
+- **`Mutiny*Test` ↔ `Reactor*Test`** (`MutinyBatchTest`/`ReactorBatchTest` **high 70s**,
+  `MutinyPCTest`/`ReactorPCTest` **low 70s**). The real prize: two reactive integrations tested by the
+  same script with the publisher type swapped. Wants a shared generified base, not a copy. Vertx is a
+  third, looser member of the family (`VertxBatchTest` pairs with either around 50%). Note
+  `MutinyUnitTestBase`/`ReactorUnitTestBase` is **not** part of the prize - it lands in the **low
+  30s**, barely over the check's `ignore_below: 30` floor, because the shared wiring there is already
+  extracted into core's test-jar. The duplication is in the scripts, not their bases.
+- **`VeryLargeMessageVolumeTest` and its neighbours** (core `test-integration`, all *within*-module):
+  ↔ `MultiInstanceHighVolumeTest` **high 50s**, ↔ `TransactionAndCommitModeTest` **mid 50s**. One
+  volume-test shape reused three ways, so it is a single extraction rather than two. Nowhere near the
+  check's `fail_above: 80` - a tidiness item, not a gate risk - and they are broker ITs, so it needs
+  Docker to verify, not a desk refactor. Note these are *not* the repo's largest within-module pairs;
+  the top of that list is production code (`RunLengthV1`/`V2EncodingNotSupported` ~63,
+  `JStreamParallelEoSStreamProcessor`/`JStreamParallelStreamProcessor` ~62), which is out of scope
+  for astubbs#40 and untouched here.
+- **`TestConventionsArchTest` x4** (**89-91%** across the six module pairings). **Leave alone.** The
+  only pairs here over `fail_above: 80`, and they are documented as irreducible in
+  `TestConventionRules`' javadoc: a module can only point ArchUnit at its own classes, so the shared
+  part is already extracted and what remains is the four-line pointer. Being over `fail_above` does
+  not fail the build: the check runs `compare_with_base: true`, and these pairs are long-standing -
+  they appear in neither the report's *new* nor its *increased* section.
+- **`CommitRejectionTestBase` ↔ `MockConsumerTestBase`** - **nothing to do, and nothing reported.**
+  Worth recording because the prediction was wrong: extracting the harness was expected to put these
+  two small abstract classes around 70% on the check, on the reasoning that a whole-file token
+  measure mostly sees their shared package declaration and imports. It did not - neither file reaches
+  the check's 30% reporting floor against anything (PR astubbs#206). The `MockConsumer*Test` scenarios
+  themselves came out at 34-37%, down from the 70.7% that astubbs#34 flagged. Estimate similarity from the
+  tool, not from a reading of the source.
 
 ## Abandoned draft branches (idea bank)
 
@@ -483,6 +1089,20 @@ Cross-cutting above; the rest:
 - `origin/features/least-loaded` @278cc0a5 - incomplete futures as a loading proxy (→ draft
   `confluentinc#473` / issue `confluentinc#394`, least-loaded broker).
 
+**Flow control / self-tuning** (manifest: `sweep-2023-long-tail`) → tie to astubbs#227 (confluentinc#21, dynamic concurrency) and
+astubbs#228 (confluentinc#24, distributed rate limiting); ideation:
+`docs/ideation/2026-08-17-distributed-throttling-ideation.html`:
+- `origin/features/dynamic-concurrency-control` @6f85eac41 - Netflix concurrency-limits
+  (`Gradient2Limit`/`SimpleLimiter`/`BlockingAdaptiveExecutor` as the worker pool), README
+  "Automatic Concurrency Scaling" section, mid-extraction to a `parallel-consumer-core-auto-scale`
+  module for the zero-deps policy. Upstream twin: draft PR `confluentinc#22` @ba6b71f10.
+- `origin/feature/auto-tuning-pressure` @f4aa09788 - "Wip! Experiments in self tuning": hand-rolled
+  self-tuning of the backpressure system (WorkManager, load factor). The
+  `DynamicLoadFactor` no-step-down gap is the fossil of this unfinished work.
+- `origin/features/rate-limiting` @e9f49d321 - bucket4j POC in the Reactor example app; policed
+  (`Mono.error`) instead of deferring, declared-but-unused Hazelcast dep, build-breaking pom
+  properties. Full autopsy in the ideation doc.
+
 **Offset encoding** → relevant to the offsets/*Encoder items above:
 - `origin/refactor/encode-with-incompletes-direct` @fa56ff18 - invoke the encoder with known
   incompletes directly instead of iterating (the `OffsetSimultaneousEncoder`
@@ -501,8 +1121,10 @@ Cross-cutting above; the rest:
   make sense to have a producer facade." Don't revisit.
 - `origin/features/consumer-interface` @e67833f8, `origin/refactor/interface` @400643c8 - Consumer /
   interface naming (→ cohesive-API draft `confluentinc#303`).
-- `origin/refactor/deprecate-jstream` @8a8f6508 - deprecate the JStream API (breaking removal is
-  queued under *Breaking changes queued for next major version*).
+- `archive/refactor/deprecate-jstream` @8a8f6508 (branch deleted 2026-09-03) - deprecate the JStream
+  API. **The queued removal was withdrawn on 2026-09-03** - see the struck-through entry under *Breaking changes queued for next
+  major version* for why. The branch is kept as the design record for whoever argues the case on the
+  API's merits rather than on the defect astubbs#116 fixed.
 - `origin/move-cons-to-pc` @f25256cf - move the consumer into PC (old/new styles verified equal).
 - `origin/refactor/minor-changes` @193bbf80 - rename enum to the standard pattern (breaking; see
   *Breaking changes queued for next major version*).
@@ -525,7 +1147,8 @@ Cross-cutting above; the rest:
 - `origin/refactor/empty-tests` @5f8b3dba - **the removal half already landed** on master via
   upstream `confluentinc#493`, which deleted `ParallelEoSStreamProcessorTest.avro`,
   `WorkManagerOffsetMapCodecManagerTest.truncationOnCommit`, `WorkManagerTest.maxPerPartition` and
-  `.maxPerTopic`. What this branch (draft `confluentinc#496`) still holds is the *implement* half:
+  `.maxPerTopic`. What `origin/refactor/empty-tests` (draft `confluentinc#496`) still holds is the
+  *implement* half:
   restoring them as `NotImplementedException` stubs so the debt is visible rather than absent. Never
   merged; no PR on the fork.
 - `origin/improvements/test-perf` @932210b6, `.../multi-topic-test` @dd3ad77b - test perf / multi-topic.

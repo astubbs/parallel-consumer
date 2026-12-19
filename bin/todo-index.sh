@@ -34,8 +34,35 @@ cd "$(dirname "$0")/.."
 OUT="docs/todo-index.md"
 SELF="bin/todo-index.sh"
 
+# ARGUMENTS ARE PARSED STRICTLY, AND THAT IS THE SECURITY BOUNDARY - not tidiness. The review agent
+# is granted this script as `Bash(bin/todo-index.sh --check)` precisely so it can ask whether the
+# committed index is stale WITHOUT being able to rewrite the tree it is inspecting.
+#
+# A permissive parser breaks that grant open from the other side. The previous
+# `[[ "${1:-}" == "--check" ]]` silently ignored anything it did not recognise, so
+# `bin/todo-index.sh --check=false` left CHECK_MODE false, fell through to the REWRITE path, and
+# exited 0 - while still matching any prefix-shaped grant of `--check`. Reported by the review agent
+# on astubbs/parallel-consumer#286 and reproduced there.
+#
+# Rejecting unknown arguments keeps the guarantee HERE, where it holds however the caller was
+# granted, instead of resting on an allowlist string in two workflow files getting its wildcard
+# right. Exits 2 on a usage error, leaving 1 to mean "the index is stale".
 CHECK_MODE=false
-[[ "${1:-}" == "--check" ]] && CHECK_MODE=true
+case $# in
+    0) ;;
+    1)
+        if [[ "$1" == "--check" ]]; then
+            CHECK_MODE=true
+        else
+            printf 'usage: %s [--check]\n' "$SELF" >&2
+            exit 2
+        fi
+        ;;
+    *)
+        printf 'usage: %s [--check]\n' "$SELF" >&2
+        exit 2
+        ;;
+esac
 
 # Files worth scanning: source, scripts, build and workflow config. Deliberately excludes build
 # output, the git dir, and agent scratch dirs.
@@ -45,7 +72,7 @@ CHECK_MODE=false
 # not one was a marker. Three were docs/refactoring.md QUOTING markers that the index already lists
 # from their .java source - so the same work appeared twice and the count inflated - and the fourth
 # was prose ("seeded from a code scan (TODO/FIXME + ...)"). That is structural rather than bad luck:
-# docs/refactoring.md is where marker triage lives, and AGENTS.md / docs/inflight/ / CHANGELOG.adoc
+# docs/refactoring.md is where marker triage lives, and AGENTS.md / docs/inflight/ / CHANGELOG.md
 # describe this tool, so scanning them means indexing the index-of-work. The generated index itself
 # is the reductio - it alone accounts for ~95 self-referential hits.
 #
@@ -53,11 +80,22 @@ CHECK_MODE=false
 # where it belongs and where this scan will find it.
 #
 # $OUT is excluded belt-and-braces, so a future widening cannot make the index index itself.
+#
+# `src/docs/` IS EXCLUDED FOR THE SAME REASON AS .adoc/.md, and needs saying separately because the
+# extension list does not cover it: `src/docs/development/upstream-map.yaml` is DOCUMENTATION that
+# happens to be YAML, so it arrived through the '*.yaml' glob above while being exactly the case the
+# paragraph above rejects. Its branch-accounting notes QUOTE markers as evidence - "still carries
+# `// todo refactored to constant in the remove statics branch`" is the point being made about a
+# branch - and the index already lists those same markers from their .java source. Indexing the
+# quotation duplicates the entry and inflates the count, which is the documented pathology rather
+# than a new one. It contributed nothing to the index before this exclusion:
+# `git show HEAD:docs/todo-index.md | grep src/docs/` was empty.
 list_files() {
     git ls-files \
         '*.java' '*.sh' '*.xml' '*.yml' '*.yaml' \
         | grep -v "^${SELF}$" \
         | grep -v "^${OUT}$" \
+        | grep -v '^src/docs/' \
         | LC_ALL=C sort
 }
 

@@ -6,6 +6,7 @@ package bz.stub.parallelconsumer.integrationTests.utils;
  */
 
 import bz.stub.parallelconsumer.ParallelConsumerOptions;
+import bz.stub.parallelconsumer.PollContext;
 import bz.stub.parallelconsumer.ParallelConsumerOptions.CommitMode;
 import bz.stub.parallelconsumer.ParallelConsumerOptions.ProcessingOrder;
 import bz.stub.parallelconsumer.ParallelEoSStreamProcessor;
@@ -31,6 +32,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 import static bz.stub.parallelconsumer.internal.AbstractParallelEoSStreamProcessor.MDC_INSTANCE_ID;
@@ -102,11 +104,59 @@ public class ManagedPCInstance implements Runnable {
     @ToString.Exclude
     private final Queue<String> consumedKeys = new ConcurrentLinkedQueue<>();
 
+    /**
+     * Work results this instance's PCs have returned, counted by PC's OWN bookkeeping: a
+     * {@code WorkManager.successfulWorkListeners} listener registered on every incarnation (the same
+     * public testing hook {@code AbstractParallelEoSStreamProcessorTestBase} uses). Monotone across
+     * restarts - never reset, so an observer needs only "did it advance", not incarnation arithmetic.
+     * <p>
+     * Deliberately NOT another count of the test's user-function exits: the listener fires in
+     * {@code WorkManager#onSuccessResult}, which runs on PC's control thread as it processes returned
+     * futures - so a wedged control thread (the confluentinc#857 deadlock family) freezes this counter
+     * even while worker threads keep finishing records. That is the signal
+     * {@code ProgressProbe}'s instance-progress detector samples; a harness-side counter would keep
+     * advancing straight through the exact wedge being hunted.
+     */
+    @Getter(AccessLevel.NONE) // mutable guard - callers get the count via getWorkResultsReturnedCount()
+    @ToString.Exclude
+    private final AtomicLong workResultsReturned = new AtomicLong();
+
+    /** Snapshot of {@link #workResultsReturned} - see its javadoc for what a "work result" is here. */
+    public long getWorkResultsReturnedCount() {
+        return workResultsReturned.get();
+    }
+
+    /**
+     * The test's user function. Receives the full {@link PollContext} plus the id of the PC
+     * <em>incarnation</em> running it - see {@link #incarnations} for why the instance id alone is not
+     * enough for anything that must not span two PC lifetimes.
+     */
+    @FunctionalInterface
+    public interface RecordListener {
+        void onRecord(String incarnationId, PollContext<String, String> context);
+    }
+
     /** Callback invoked for each consumed record — lets the test track overall progress */
     @ToString.Exclude
-    private final Consumer<String> onConsumed;
+    private final RecordListener onConsumed;
 
+    /**
+     * Counts the PCs this instance has brought up. A restart builds a <em>new</em>
+     * {@link ParallelEoSStreamProcessor} with a new consumer and, critically, a new partition-assignment
+     * epoch counter starting again at zero - so any test state keyed on "which PC produced this
+     * observation" must key on the incarnation, not on {@link #instanceId}, or two unrelated lifetimes
+     * collide. {@code KeyOrderLedger} is the caller that depends on this.
+     */
+    @ToString.Exclude
+    @Getter(AccessLevel.NONE)
+    private final AtomicInteger incarnations = new AtomicInteger();
+
+    /** Convenience for the common case: a listener that only wants the record's key. */
     public ManagedPCInstance(Config config, KafkaClientUtils kcu, Consumer<String> onConsumed) {
+        this(config, kcu, (incarnationId, context) -> onConsumed.accept(context.key()));
+    }
+
+    public ManagedPCInstance(Config config, KafkaClientUtils kcu, RecordListener onConsumed) {
         this.config = config;
         this.kcu = kcu;
         this.onConsumed = onConsumed;
@@ -151,7 +201,19 @@ public class ManagedPCInstance implements Runnable {
             }
 
             // started flag is set in start(), not here — prevents double-submission
-            log.info("Running consumer instance {}", instanceId);
+
+            // The commit mode and ordering are logged HERE, from the harness, rather than left to
+            // PC's own "Options: {}" boot line: that line is on `bz.stub.parallelconsumer`, pinned
+            // to warn by the test log config, so it never appears and the mode a run actually used
+            // is unobservable after the fact. `bz.stub.parallelconsumer.integrationTests` is at
+            // info, so this one is always in the log and in the siloed harness stream. Scripts read
+            // it to report the mode a soak OBSERVED instead of the mode it believed it requested.
+            // That distinction is load-bearing: a long soak selects modes by rotation, and a run that
+            // silently never reached the mode you were hunting looks identical to one that reached it
+            // and found nothing. A 214-cycle overnight run turned out to be 129 SYNC, 85 ASYNC and
+            // zero transactional - which is only discoverable from a line like this one.
+            log.info("Running consumer instance {} with commitMode={} ordering={}",
+                    instanceId, config.commitMode, config.order);
 
             Properties consumerProps = new Properties();
             consumerProps.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, config.maxPoll);
@@ -164,12 +226,40 @@ public class ManagedPCInstance implements Runnable {
             }
             KafkaConsumer<String, String> newConsumer = kcu.createNewConsumer(false, consumerProps);
 
-            this.parallelConsumer = new ParallelEoSStreamProcessor<>(ParallelConsumerOptions.<String, String>builder()
+            // A TRANSACTIONAL INSTANCE NEEDS A PRODUCER, and the absence of these three lines is the
+            // whole reason the chaos suite has never had a transactional scenario.
+            //
+            // The fleet has always been parameterised by commit mode - config.commitMode is passed
+            // straight through - so the mode LOOKED reachable, and the gap read as a deliberate
+            // exclusion rather than a missing capability. It was not: PERIODIC_TRANSACTIONAL_PRODUCER
+            // requires a producer to be supplied, one was never wired, so any scenario asking for it
+            // would have failed at construction. Nobody asked, so nobody found out.
+            //
+            // That gap matters more than its size. astubbs/parallel-consumer#44 - the only issue
+            // upstream ever labelled a VERIFIED BUG - lives in this mode, as does the unbounded
+            // revoke wait tracked in docs/inflight/bug-857-transactional-revoke-wait.md, and the
+            // chaos suite could not reach either of them.
+            //
+            // Wired ONLY for the mode that requires it, deliberately: handing a producer to the
+            // consumer-commit modes would change what every existing scenario exercises, and those
+            // scenarios' calibration is the expensive part of this suite.
+            var optionsBuilder = ParallelConsumerOptions.<String, String>builder()
                     .ordering(config.order)
                     .consumer(newConsumer)
                     .commitMode(config.commitMode)
-                    .maxConcurrency(config.maxConcurrency)
-                    .build());
+                    .maxConcurrency(config.maxConcurrency);
+            if (config.messageBufferSize > 0) {
+                optionsBuilder.messageBufferSize(config.messageBufferSize);
+            }
+            if (config.commitMode == CommitMode.PERIODIC_TRANSACTIONAL_PRODUCER) {
+                optionsBuilder.producer(kcu.createNewProducer(config.commitMode));
+            }
+            this.parallelConsumer = new ParallelEoSStreamProcessor<>(optionsBuilder.build());
+
+            // every incarnation gets its own fresh WorkManager, so this never double-registers; the
+            // instance-level counter deliberately spans incarnations (see workResultsReturned)
+            this.parallelConsumer.getWm()
+                    .addSuccessfulWorkListener(wc -> workResultsReturned.incrementAndGet());
 
             this.parallelConsumer.setTimeBetweenCommits(Duration.ofSeconds(1));
             this.parallelConsumer.setMyId(Optional.of("PC-" + instanceId));
@@ -188,6 +278,7 @@ public class ManagedPCInstance implements Runnable {
                 return;
             }
 
+            String incarnationId = "PC-" + instanceId + "#" + incarnations.incrementAndGet();
             parallelConsumer.poll(record -> {
                 if (config.pollDelayMs > 0) {
                     try {
@@ -197,7 +288,7 @@ public class ManagedPCInstance implements Runnable {
                     }
                 }
                 consumedKeys.add(record.key());
-                onConsumed.accept(record.key());
+                onConsumed.onRecord(incarnationId, record);
             });
         } finally {
             // release the start window - a further start() may now submit (see startInFlight)
@@ -247,7 +338,8 @@ public class ManagedPCInstance implements Runnable {
         try {
             pc.close();
         } catch (Exception e) {
-            log.warn("Instance {} close of abandoned PC failed: {}", instanceId, e.getMessage());
+            log.warn("Instance {} close of abandoned PC failed: {}: {}", instanceId,
+                    e.getClass().getSimpleName(), e.getMessage()); // type too - see the sibling catch in stopAsync
         } finally {
             closingPcs.remove(pc);
         }
@@ -301,7 +393,12 @@ public class ManagedPCInstance implements Runnable {
             try {
                 pcToClose.close();
             } catch (Exception e) {
-                log.warn("Instance {} background close error: {}", instanceId, e.getMessage());
+                // the TYPE, not just the message: this close fails with a TimeoutException whose
+                // getMessage() is null, so the old line read "background close error: null" and named
+                // neither the failure nor that the PC is now stuck in CLOSING - a group member that
+                // will never poll again. Same defect as the stall dump's swallowed type.
+                log.warn("Instance {} background close error: {}: {}", instanceId,
+                        e.getClass().getSimpleName(), e.getMessage());
             } finally {
                 closingPcs.remove(pcToClose);
             }
@@ -357,8 +454,14 @@ public class ManagedPCInstance implements Runnable {
     /**
      * Test hook: seed the PC without bringing one up, so the close-path guards can be exercised
      * without a broker. Production callers get their PC from {@link #run()}.
+     * <p>
+     * Public rather than package-private only so its test can live with the other integration tests
+     * instead of in this helpers package. Package-private was keeping
+     * {@code ManagedPCInstanceLifecycleIT} here - the sole test among six helpers with no test
+     * methods - which is a filing decision made by a modifier rather than by where the test belongs.
+     * This whole source root is test-only, so nothing is published by widening it.
      */
-    void setParallelConsumerForTest(ParallelEoSStreamProcessor<String, String> pc) {
+    public void setParallelConsumerForTest(ParallelEoSStreamProcessor<String, String> pc) {
         this.parallelConsumer = pc;
     }
 
@@ -412,6 +515,17 @@ public class ManagedPCInstance implements Runnable {
         @Builder.Default private final int pollDelayMs = 0;
         @Builder.Default private final int maxConcurrency = 10;
         @Builder.Default private final boolean useCooperativeAssignor = false;
+        /**
+         * {@link bz.stub.parallelconsumer.ParallelConsumerOptions#messageBufferSize} - 0 (the default) leaves the
+         * dynamic load factor alone, which is what every scenario but a deliberate intake experiment wants.
+         * <p>
+         * It is here because it is the ONE term that moves the record-intake gate's threshold without moving
+         * anything else: it pins the load factor so that {@code targetAmountOfRecordsInFlight * factor} equals the
+         * size asked for, leaving {@code maxConcurrency} - and so the worker count and the retry throughput -
+         * untouched. A control arm that raised {@code maxConcurrency} instead would move two terms and settle
+         * nothing.
+         */
+        @Builder.Default private final int messageBufferSize = 0;
         /** Scenario-specific consumer property overrides, applied last (e.g. a low max.poll.interval.ms). */
         private final Properties extraConsumerProps;
     }

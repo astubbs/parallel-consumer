@@ -2,13 +2,14 @@
 <!--
 
     Copyright (C) 2020-2025 Confluent, Inc.
+    Modifications Copyright (C) 2026 Antony Stubbs and contributors
 
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <parent>
         <groupId>bz.stub.parallelconsumer</groupId>
         <artifactId>parallel-consumer-parent</artifactId>
-        <version>0.6.0.0-SNAPSHOT</version>
+        <version>0.6.0.1-SNAPSHOT</version>
     </parent>
 
     <artifactId>parallel-consumer-vertx</artifactId>
@@ -17,7 +18,14 @@
     <modelVersion>4.0.0</modelVersion>
 
     <properties>
-        <vertx.version>4.5.31</vertx.version>
+        <!-- vertx-core brings netty with it, and nothing pins netty separately (the netty-bom pin was
+             retired once Vert.x moved past it - holding netty back failed RequireUpperBoundDeps). So
+             a netty advisory is cleared here: 4.5.37 resolves netty 4.1.142.Final, which clears
+             CVE-2026-147404, CVE-2026-147405, CVE-2026-147407, CVE-2026-147409, CVE-2026-147420,
+             CVE-2026-147423, CVE-2026-147426, CVE-2026-147427 and CVE-2026-147431, all reported
+             against 4.1.140.Final in netty-buffer, netty-handler, netty-codec-http and
+             netty-codec-http2. -->
+        <vertx.version>4.5.37</vertx.version>
     </properties>
 
     <dependencies>

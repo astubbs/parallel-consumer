@@ -1,7 +1,18 @@
 # Package-rename grand sweep — plan and handoff
 
-**Status: planned, not started.** Two rehearsals are done and green; this is the execution plan for the
-real thing. Written to be picked up by a session with no memory of the rehearsals.
+<!-- inflight-type: task -->
+<!-- inflight-impact: refactor -->
+<!-- inflight-vetted: 2026-09-07 - the sweep has RUN. `git ls-tree` over every open PR head shows `parallel-consumer-core/src/main/java/bz/` on all of them except astubbs#8, which this plan excluded by name, and no `-rename` branch survives on origin. Status header corrected from "planned, not started", and the astubbs#51 section rewritten - that PR is CLOSED, which is the third of the three options it offered. NOT deleted: the Housekeeping step asks for the durable findings to be folded into `branch-package-rename.md` first, and that migration is larger than a vetting sweep should do unreviewed -->
+
+
+**Status: DONE, awaiting fold-in.** The header read "planned, not started" until 2026-09-07, which
+its own later sections already contradicted - "The six things that actually blocked branches" and
+"What the real sweep measured" are reports from a sweep that ran. Checked against the tree on
+2026-09-07: every open PR head except astubbs#8 (`features/retry-dlq`, deliberately excluded as too
+old) has `parallel-consumer-core/src/main/java/bz/`, so Phases A through D are through. What is left
+is the Housekeeping step below - fold the durable findings into
+[`branch-package-rename.md`](branch-package-rename.md) and delete this file. Everything below is
+kept as the record of how it went, and is read as past tense.
 
 Read `docs/inflight/branch-package-rename.md` first — it is the project's ledger and records findings
 this plan depends on. Read the `BRINGING AN OPEN BRANCH ACROSS` section in `bin/rename-packages.sh`
@@ -9,40 +20,28 @@ second; it is the per-branch procedure and it is authoritative over any summary 
 
 ---
 
-## HIGH PRIORITY — NEEDS A HUMAN: astubbs#51 is excluded from the sweep
+## Settled: astubbs#51 was excluded from the sweep, and then closed
 
-**astubbs#51 (`features/enable-virtual-threads`) cannot be brought across by this procedure and has
-been dropped from it.** It is the only cross-repository PR of the 38: its head lives on
-`devingryu`'s fork, so `origin/features/enable-virtual-threads` does not exist and step 0 of the
-per-branch recipe is unrunnable. Verified with
-`gh pr list --json number,isCrossRepository` — every other PR in the sweep is `false`.
+**astubbs#51 (`features/enable-virtual-threads`) could not be brought across by this procedure.** It
+was the only cross-repository PR of the 38: its head lived on `devingryu`'s fork, so
+`origin/features/enable-virtual-threads` never existed and step 0 of the per-branch recipe was
+unrunnable. The commit was reachable as `refs/pull/51/head` (`b4d5c2df`) and the rename *could* have
+been performed locally; the problem was the other end, that Phase D fast-forwards each
+`<branch>-rename` into its parent and the parent was a branch in someone else's repository.
 
-The commit is reachable as `refs/pull/51/head` (`b4d5c2df`), so the rename *could* be performed
-locally. That is not the problem. The problem is the other end: **there is nowhere to put the
-result.** Phase D fast-forwards each `<branch>-rename` into its parent and the parent here is a
-branch in someone else's repository. A renamed local branch with no push destination is not a
-delivered result, it is a branch that quietly rots while the tree moves underneath it.
+Of the three options this section set out - push to the contributor's fork, ask them to run the
+procedure, or close it - **the third is what happened**: astubbs#51 is CLOSED and the branch is gone
+from that fork. If the feature is still wanted it re-opens as a fork-owned branch. The virtual-thread
+line continues as astubbs#360 (`feat/virtual-thread-execution-mode`), which is fork-owned and
+renamed.
 
-Whoever picks this up is choosing between:
-
-- **Push to the contributor's fork**, if they enabled maintainer edits. Check with
-  `gh pr view 51 --json maintainerCanModify`. This is the only option that keeps the PR mergeable
-  without the contributor doing anything.
-- **Ask the contributor to run the procedure** on their fork, pointing them at
-  `bin/rename-packages.sh` and the `BRINGING AN OPEN BRANCH ACROSS` block. Correct, and slow, and it
-  is a 2021-era PR whose author may not still be reachable.
-- **Close it**, and re-open the work as a fork-owned branch if the feature is still wanted.
-
-Doing nothing has a cost and a deadline: once the rename lands on master, astubbs#51's diff is
-against paths that no longer exist. Every day it stays open, the eventual merge gets worse — and it
-is the one branch in this operation where the fork cannot fix that unilaterally.
-
-`refs/pull/51/merge` is the wrong ref to use for any of this: it is GitHub's speculative merge with
-the base, not the contributor's work.
+`refs/pull/51/merge` was the wrong ref for any of it: it is GitHub's speculative merge with the base,
+not the contributor's work.
 
 ### Also waiting on a human, lower priority
 
-- **`dups: similarity` is a required check and fails on any renamed branch, as a false positive.**
+- **`dups: similarity` (a step of the `scan: repo` check) fails on any renamed branch, as a false
+  positive.**
   The five near-identical `TestConventionsArchTest.java` files score 89-91% against each other and
   always have — on astubbs#293 they score 89.57-91.04 and the job passes. The same numbers fail on
   astubbs#294 because the check compares against base *by file path*, and after a 234-file rename no
@@ -211,12 +210,22 @@ come after.
 
 ### The 38 branches
 
-Open PRs, excluding astubbs#1 (`codeql`, 2021) and astubbs#8 (`features/retry-dlq`, 2022) as too old, astubbs#277 (the rename
-plan itself) and astubbs#280 (the tooling).
+Open PRs, excluding astubbs#8 (`features/retry-dlq`, 2022) as too old, astubbs#277 (the rename
+plan itself) and astubbs#280 (the tooling). astubbs#1 (`codeql`) was on that too-old list until its
+branch was reset onto renamed master and repurposed as documentation, so it carries no Java and
+needs no sweep.
+
+<!-- post-merge: checked-begin -->
+**This roster is the set of open PRs at the time the plan was written, not a live worklist** - the
+status above is "planned, not started", so a row whose PR has since merged records what the sweep
+was scoped to cover and needs no edit when that happens. `gh pr list` answers which are still open.
+<!-- post-merge: checked-end -->
+
+<!-- post-merge: checked-begin -->
 
 | PR | head ref | PR | head ref |
 |---|---|---|---|
-| 29 | `bugs/857-paused-consumption-multi-consumers-bug` | 226 | `feats/health-check-api` |
+| 29 | `bugs/857-paused-consumption-multi-consumers-bug` | 226 | `feats/health-check-api` | <!-- post-merge: checked -->
 | 31 | `fix/909-stale-container-replacement` | 256 | `ci/issue-first-response` |
 | 38 | `dependabot/maven/junit.version-6.0.3` | 257 | `fix/produce-lock-double-release` |
 | 51 | `features/enable-virtual-threads` | 260 | `test/commit-assertion-repeat-tolerance` |
@@ -236,6 +245,9 @@ plan itself) and astubbs#280 (the tooling).
 | 207 | `fix/offset-encoding-policy-bypass` | 290 | `test/apache-kafka-broker-image` |
 | | | 292 | `fix/chaos-harness-double-start-race` |
 | | | 293 | `feats/proxy-requirements` |
+<!-- post-merge: checked-end -->
+
+<!-- post-merge: checked-end -->
 
 **astubbs#266, astubbs#268, astubbs#269 and astubbs#271 touch the five near-identical
 `TestConventionsArchTest.java` files.** Neither rehearsal exercised a branch that genuinely edits them
@@ -332,6 +344,8 @@ invented a fix, so it cost one investigation rather than 33 divergent resolution
 
 Counts are out of the 37 branches attempted.
 
+<!-- post-merge: checked-begin -->
+
 | | What | Branches | Resolution |
 |---|---|---|---|
 | A | `asyncconsumer` javadoc has no rule | all | verbatim replacement, already in the procedure |
@@ -340,6 +354,8 @@ Counts are out of the 37 branches attempted.
 | D | the README regen inlines the frozen CHANGELOG | 4 | apply astubbs#113's replacement; verified on astubbs#105 |
 | E | the accelerators URL reads as a package path | 2 | delete the line |
 | F | a prose guard whose sentence the branch never had | 2 attempted, ~121 repo-wide | **fixed in the tooling** |
+
+<!-- post-merge: checked-end -->
 
 A fifth instance of the same shape turned up in the tail, and it is worth naming because it is the one
 that does **not** announce itself as a refusal. On the four oldest branches — the same four as class D —
@@ -365,6 +381,7 @@ those same files and stamps the line in, so it healed the debt rather than hidin
 finding the content commit as the one that added the line. Expect this on any branch carrying that debt,
 and check which commit added the line before believing either story.
 
+<!-- post-merge: checked-begin -->
 **C is the one that will bite again outside this project.** `git checkout <ref> -- <file>` is a
 whole-file overwrite, so a branch that had registered its own file provenance in
 `bin/check-copyright-headers.sh` lost it. The failure then surfaces four steps downstream — copyright
@@ -372,6 +389,7 @@ fails, so `mvnw` fails, so the README regen is skipped, so the README keeps its 
 completeness check fails — and reads as "the rename broke something". astubbs#202 traced the whole
 cascade back to one deleted line. The procedure warned about taking too few files; it did not warn that
 taking them is destructive to what the branch had added.
+<!-- post-merge: checked-end -->
 
 **F was a genuine tool defect and was fixed rather than worked around**, because it does not scale: the
 orphan refusal sat before the `--defer-prose` check, so the flag meaning "prose is master's problem"

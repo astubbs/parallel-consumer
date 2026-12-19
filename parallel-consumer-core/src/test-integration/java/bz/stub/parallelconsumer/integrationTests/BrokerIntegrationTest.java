@@ -19,6 +19,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.kafka.clients.admin.CreateTopicsResult;
 import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.common.TopicPartition;
 import org.awaitility.Awaitility;
 import org.awaitility.core.ConditionTimeoutException;
@@ -33,8 +34,12 @@ import org.testcontainers.utility.DockerImageName;
 import pl.tlinkowski.unij.api.UniMaps;
 import pl.tlinkowski.unij.api.UniSets;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.UnaryOperator;
@@ -90,13 +95,37 @@ public abstract class BrokerIntegrationTest<K, V> {
 
     private static final Pattern RELEASE_VERSION = Pattern.compile("\\d+\\.\\d+\\.\\d+");
 
+    private static final String KAFKA_VERSION_RESOURCE = "kafka/kafka-version.properties";
+    // file-refs: N/A - a classpath resource inside the kafka-clients jar, not a path in this repository
+
+    /**
+     * The kafka-clients version on the classpath, read from the {@link #KAFKA_VERSION_RESOURCE} resource the jar
+     * ships. This is what Kafka's {@code AppInfoParser} reads, but that class is not public API and moved to
+     * {@code common.utils.internals} in Kafka 4.4, so calling it kept this suite from compiling against 4.x
+     * (astubbs#539). The resource sits at the same path in 3.x and 4.x.
+     */
+    static String kafkaClientsVersion() {
+        try (InputStream in = org.apache.kafka.clients.consumer.KafkaConsumer.class.getClassLoader()
+                .getResourceAsStream(KAFKA_VERSION_RESOURCE)) {
+            if (in == null) {
+                return "unknown";
+            }
+            Properties props = new Properties();
+            props.load(in);
+            return props.getProperty("version", "unknown");
+        } catch (IOException e) {
+            log.warn("Could not read the kafka-clients version resource", e);
+            return "unknown";
+        }
+    }
+
     /**
      * Derives the broker image from the Apache Kafka client version, so the broker under test matches
      * the client. The CI matrix overrides {@code kafka.version} via {@code -Dkafka.version=X.Y.Z}, so
      * we read it at runtime from the client jar rather than from the build.
      */
     static String deriveKafkaImage() {
-        String akVersion = org.apache.kafka.common.utils.AppInfoParser.getVersion();
+        String akVersion = kafkaClientsVersion();
         log.info("Kafka client version detected: {}", akVersion);
         String image = imageForClientVersion(akVersion);
         log.info("Using Kafka broker image: {} (derived from AK {})", image, akVersion);
@@ -142,12 +171,12 @@ public abstract class BrokerIntegrationTest<K, V> {
         return false;
     }
 
-    public static KafkaContainer createKafkaContainer(String logSegmentSize) {
+    public static KafkaContainer createKafkaContainer() {
         // The container already defaults transaction.state.log replication factor and min ISR to 1, and
         // group.initial.rebalance.delay.ms to 0. Only settings it does NOT cover are set here - and the
         // rebalance delay is pinned to the value the Confluent image was configured with, so that moving
         // image does not also silently retune consumer-group formation.
-        KafkaContainer base = new KafkaContainer(DockerImageName.parse(deriveKafkaImage()))
+        return new KafkaContainer(DockerImageName.parse(deriveKafkaImage()))
                 // Makes createTopicsBlocking the ONLY way to get a topic, which is what turns its
                 // partition-leader wait from advice into an invariant. With auto-creation on (Kafka's default,
                 // and the container does not override it), a test that just produces to a name gets a topic
@@ -156,31 +185,78 @@ public abstract class BrokerIntegrationTest<K, V> {
                 // UNKNOWN_TOPIC_OR_PARTITION instead of expiring a producer two minutes later.
                 .withEnv("KAFKA_AUTO_CREATE_TOPICS_ENABLE", "false") //auto.create.topics.enable
                 .withEnv("KAFKA_TRANSACTION_STATE_LOG_NUM_PARTITIONS", "1") //transaction.state.log.num.partitions
-                //todo need to customise this for this test
-                // default produce batch size is - must be at least higher than it: 16KB
                 // try to speed up initial consumer group formation
                 .withEnv("KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS", "500") // group.initial.rebalance.delay.ms
                 .withReuse(true);
-
-        if (StringUtils.isNotBlank(logSegmentSize)) {
-            base = base.withEnv("KAFKA_LOG_SEGMENT_BYTES", logSegmentSize);
-        }
-
-        return base;
     }
 
     /**
      * https://www.testcontainers.org/test_framework_integration/manual_lifecycle_control/#singleton-containers
      * https://github.com/testcontainers/testcontainers-java/pull/1781
+     * <p>
+     * Not final because {@link #resetKafkaContainer()} replaces it, so it is private: a public mutable static could
+     * be reassigned from anywhere. Code outside this class reaches the broker through
+     * {@link #kafkaBootstrapServers()} and {@link #newKafkaClientUtils()}, never the container itself.
      */
-    public static KafkaContainer kafkaContainer = createKafkaContainer(null);
+    private static KafkaContainer kafkaContainer = createKafkaContainer();
+
+    /** Where the shared broker listens - the current one after a {@link #resetKafkaContainer()}. */
+    public static String kafkaBootstrapServers() {
+        return kafkaContainer.getBootstrapServers();
+    }
+
+    /** A fresh, unopened {@link KafkaClientUtils} on the shared broker, for a test that needs its own settings. */
+    protected static KafkaClientUtils newKafkaClientUtils() {
+        return new KafkaClientUtils(kafkaContainer);
+    }
+
+    /**
+     * The image of the broker container that is actually running, from a Docker inspect - not the image this
+     * process asked for. {@code BrokerImageTest} asserts on it; reading the container this way keeps the field
+     * itself private.
+     */
+    static String runningBrokerImage() {
+        return kafkaContainer.getContainerInfo().getConfig().getImage();
+    }
 
     static {
         kafkaContainer.start();
     }
 
+    /**
+     * Stop the current Kafka container and start a fresh one. Use this before performance/chaos
+     * tests to avoid stale topics, consumer groups, and broker metadata from previous runs
+     * causing timeouts or unpredictable behaviour.
+     * <p>
+     * After calling this, any new test instances will pick up the fresh container via the
+     * static field. Existing KafkaClientUtils references become stale and must be recreated.
+     */
+    /**
+     * Stop the current Kafka container and start a fresh one. Recreates KafkaClientUtils
+     * to point to the new container. Call before performance/chaos tests.
+     */
+    protected void resetKafkaContainer() {
+        log.info("Resetting Kafka container for clean state...");
+        if (kcu != null) {
+            kcu.close();
+        }
+        kafkaContainer.stop();
+        kafkaContainer = createKafkaContainer();
+        kafkaContainer.start();
+        kcu = new KafkaClientUtils(kafkaContainer);
+        kcu.open();
+        log.info("Fresh Kafka container started at {}", kafkaContainer.getBootstrapServers());
+    }
+
     @Getter(AccessLevel.PROTECTED)
-    private final KafkaClientUtils kcu = new KafkaClientUtils(kafkaContainer);
+    private KafkaClientUtils kcu = new KafkaClientUtils(kafkaContainer);
+
+    /**
+     * Clients a test built for itself and handed to {@link #register(AutoCloseable)}. Disjoint from what
+     * {@link #close()} tears down: that closes {@link KafkaClientUtils}' own default consumer, producer and
+     * admin, none of which are ever registered here.
+     */
+    private final List<AutoCloseable> toClose = new ArrayList<>();
 
     @BeforeAll
     static void followKafkaLogs() {
@@ -198,6 +274,64 @@ public abstract class BrokerIntegrationTest<K, V> {
     @AfterEach
     void close() {
         kcu.close();
+    }
+
+    /**
+     * Registers a client for teardown and hands it straight back, so a test can build and keep it in one
+     * expression - {@code committed = register(TransactionalTopicVerifier.readCommitted(...))}. Generic so that
+     * the caller keeps the concrete type it needs to use.
+     *
+     * @return {@code closeable}, so this can wrap the expression that creates it
+     */
+    protected <T extends AutoCloseable> T register(T closeable) {
+        toClose.add(closeable);
+        return closeable;
+    }
+
+    /**
+     * How long a Kafka client gets to shut down during teardown before it is abandoned.
+     * <p>
+     * Failure isolation is not enough on its own here: {@code AutoCloseable#close()} on a KafkaProducer is
+     * effectively unbounded, and the clients this base class is asked to close are frequently ones a test
+     * deliberately broke - a fenced producer, a poisoned transaction, a consumer whose coordinator is gone. Those
+     * are exactly the closes that hang rather than throw, and a hang in teardown reports as the whole job timing
+     * out rather than as the test that caused it.
+     */
+    private static final Duration CLIENT_CLOSE_TIMEOUT = Duration.ofSeconds(10);
+
+    /**
+     * Closes everything {@link #register(AutoCloseable)} was given, tolerating failures and bounding the time each
+     * one may take.
+     * <p>
+     * Teardown only, and after every assertion has run, so a swallowed exception here cannot mask a result -
+     * whereas a throw could. Tests that deliberately leave a client in a broken state (a fenced producer, a
+     * producer whose transaction the broker already reaped) legitimately fail to close cleanly: that IS the
+     * scenario, so it is logged and the remaining clients are still closed.
+     * <p>
+     * {@link Producer} and {@link Consumer} are special-cased onto their {@code close(Duration)} overloads because
+     * they are the two that offer one; anything else registered here is closed plainly, since there is no general
+     * way to bound an {@link AutoCloseable}.
+     */
+    @AfterEach
+    void closeRegisteredTestClients() {
+        for (AutoCloseable closeable : toClose) {
+            try {
+                closeBounded(closeable);
+            } catch (Exception e) {
+                log.warn("Problem closing test client {} - tolerated during teardown", closeable, e);
+            }
+        }
+        toClose.clear();
+    }
+
+    private static void closeBounded(AutoCloseable closeable) throws Exception {
+        if (closeable instanceof Producer) {
+            ((Producer<?, ?>) closeable).close(CLIENT_CLOSE_TIMEOUT);
+        } else if (closeable instanceof Consumer) {
+            ((Consumer<?, ?>) closeable).close(CLIENT_CLOSE_TIMEOUT);
+        } else {
+            closeable.close();
+        }
     }
 
     protected void setupTopic() {

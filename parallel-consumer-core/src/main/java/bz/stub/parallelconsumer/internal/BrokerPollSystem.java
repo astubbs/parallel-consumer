@@ -31,6 +31,7 @@ import static bz.stub.parallelconsumer.internal.AbstractParallelEoSStreamProcess
 import static bz.stub.parallelconsumer.internal.AbstractParallelEoSStreamProcessor.MDC_INSTANCE_ID;
 import static bz.stub.parallelconsumer.internal.State.*;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static bz.stub.parallelconsumer.internal.utils.ThrowableUtils.logWithoutEscaping;
 
 /**
  * Subsystem for polling the broker for messages.
@@ -53,12 +54,52 @@ public class BrokerPollSystem<K, V> implements OffsetCommitter {
     private Optional<Future<Boolean>> pollControlThreadFuture = Optional.empty();
 
     /**
-     * While {@link bz.stub.parallelconsumer.internal.State#PAUSED paused} is an externally controlled state that
-     * temporarily stops polling and work registration, the {@code paused} flag is used internally to pause
-     * subscriptions if polling needs to be throttled.
+     * Whether we currently have the consumer's partitions paused for back pressure - <b>derived from
+     * Kafka, never mirrored</b>.
+     * <p>
+     * This used to be a {@code boolean} field kept in step with {@code consumer.pause()} /
+     * {@code resume()} calls, and it could not be kept in step. Kafka clears its pause state for
+     * every partition on an <b>eager</b> rebalance (the assignment map is replaced - see
+     * {@code SubscriptionState.assignFromSubscribed}) but <b>keeps</b> it for partitions retained
+     * across a <b>cooperative</b> one, because that method reuses the existing per-partition state
+     * object and {@code TopicPartitionState} holds the {@code paused} boolean. A mirror therefore had
+     * to model both protocols correctly and stay correct as Kafka changes.
+     * <p>
+     * Asking Kafka makes the protocol irrelevant and the logic self-correcting: after a cooperative
+     * rebalance the retained partitions are still paused, so this reports true and
+     * {@link #resumeIfPaused(Set)} resumes them; after an eager one Kafka has already cleared them,
+     * so this reports false and there is nothing to do. No reset hook is needed on assignment, and
+     * adding one is the mistake this shape exists to prevent - it is right for eager and leaves
+     * cooperative permanently paused, which is consumption stopping with no error.
+     * <p>
+     * <b>Poll thread only.</b> {@code consumer.paused()} is a consumer call and {@code KafkaConsumer}
+     * is not thread-safe. The control thread must use
+     * {@link #isSubscriptionsPausedForBackPressure()} instead, which reads the per-poll cache.
      */
-    @Getter
-    private volatile boolean pausedForThrottling = false;
+    private boolean subscriptionsArePausedForBackPressure() {
+        return !consumerManager.paused().isEmpty();
+    }
+
+    /**
+     * As {@link #subscriptionsArePausedForBackPressure()}, but safe to call from the <b>control</b>
+     * thread, which may not touch the consumer.
+     * <p>
+     * Reads {@link ConsumerManager}'s paused-partition cache, refreshed once per poll. That staleness
+     * is acceptable here and only here: its callers are heuristics - waking a poller that has already
+     * resumed costs nothing. Do not use it to decide whether to pause or resume.
+     */
+    public boolean isSubscriptionsPausedForBackPressure() {
+        return getPausedPartitionCountForBackPressure() > 0;
+    }
+
+    /**
+     * As {@link #isSubscriptionsPausedForBackPressure()}, but the count rather than the predicate - what an
+     * operator-facing report needs in order to say how far back-pressure has actually gone, rather than only that it
+     * has. Same cache, same staleness, same restriction on what it may be used to decide.
+     */
+    public int getPausedPartitionCountForBackPressure() {
+        return consumerManager.getPausedPartitionSize();
+    }
 
     private final AbstractParallelEoSStreamProcessor<K, V> pc;
 
@@ -108,14 +149,28 @@ public class BrokerPollSystem<K, V> implements OffsetCommitter {
                 this.consumerManager, ConsumerManager::getPausedPartitionSize);
     }
 
-    public void start(String managedExecutorService) {
-        ExecutorService executorService;
+    /**
+     * Looks up the container-managed executor by JNDI name, falling back to a Java SE single-thread executor when
+     * there is no container to ask.
+     * <p>
+     * Split out so the {@code BanJNDI} suppression covers the lookup and nothing else. It is deliberately not shared
+     * with the near-identical lookup in {@link AbstractParallelEoSStreamProcessor}: the two log different messages
+     * under different logger names, and that text is what an operator greps for when a container executor was not
+     * picked up.
+     */
+    // BanJNDI: same managed-executor lookup as AbstractParallelEoSStreamProcessor#setupWorkerPool, same reasoning.
+    @SuppressWarnings("BanJNDI")
+    private static ExecutorService lookupManagedExecutor(String managedExecutorService) {
         try {
-            executorService = InitialContext.doLookup(managedExecutorService);
+            return InitialContext.doLookup(managedExecutorService);
         } catch (NamingException e) {
             log.debug("Couldn't look up an execution service, falling back to Java SE Thread", e);
-            executorService = Executors.newSingleThreadExecutor();
+            return Executors.newSingleThreadExecutor();
         }
+    }
+
+    public void start(String managedExecutorService) {
+        ExecutorService executorService = lookupManagedExecutor(managedExecutorService);
         Future<Boolean> submit = executorService.submit(this::controlLoop);
         this.pollControlThreadFuture = Optional.of(submit);
     }
@@ -127,7 +182,7 @@ public class BrokerPollSystem<K, V> implements OffsetCommitter {
                 try {
                     booleanFuture.get();
                 } catch (Exception e) {
-                    throw new InternalRuntimeException("Error in " + BrokerPollSystem.class.getSimpleName() + " system.", e);
+                    throw new PCInternalRuntimeException("Error in " + BrokerPollSystem.class.getSimpleName() + " system.", e);
                 }
             }
         }
@@ -138,6 +193,8 @@ public class BrokerPollSystem<K, V> implements OffsetCommitter {
      */
     private boolean controlLoop() throws TimeoutException, InterruptedException {
         Thread.currentThread().setName("pc-broker-poll");
+        // this thread serves exactly one PC instance for its whole life, so adopt the caller's context outright
+        pc.getMdcPropagation().adopt(pc.callersDiagnosticContext);
         pc.getMyId().ifPresent(id -> {
             Thread.currentThread().setName("pc-broker-poll-" + id);
             MDC.put(MDC_INSTANCE_ID, id);
@@ -161,8 +218,22 @@ public class BrokerPollSystem<K, V> implements OffsetCommitter {
             }
             log.debug("Broker poller thread finished normally, returning OK (true) to future...");
             return true;
-        } catch (Exception e) {
-            log.error("Unknown error", e);
+        } catch (Exception | Error e) {
+            // Error as well (astubbs#539): a NoClassDefFoundError escaped an Exception-only catch, skipping the
+            // notify below, so a control thread already waiting on a commit response sat out its full timeout and
+            // then reported the timeout rather than this.
+            // reachable with a USER-supplied throwable: a user rebalance listener that throws is wrapped in
+            // ExceptionInUserFunctionException and propagates out through consumer.poll() to here, so rendering it
+            // runs the user's getCause/getMessage inside the logging binding - and the notify below must happen
+            // whatever the logger does with it
+            logWithoutEscaping(e, () -> log.error("Unknown error", e));
+            // This thread is the only producer of commit responses, so tell the committer before
+            // unwinding: a control thread already blocked in ConsumerOffsetCommitter#commitAndWait
+            // cannot discover this by waiting, and would otherwise wait out the whole
+            // offsetCommitTimeout only to report the symptom instead of this. Deliberately only on
+            // the exceptional exit - a normal exit is the coordinated shutdown path, which has its
+            // own handling. See astubbs#177, confluentinc#833.
+            committer.ifPresent(c -> c.notifyPollerDied(e));
             throw e;
         }
     }
@@ -204,11 +275,64 @@ public class BrokerPollSystem<K, V> implements OffsetCommitter {
         return committer.isPresent();
     }
 
+    /**
+     * Has the poll thread finished <b>without</b> the consumer having been closed - so that whoever is closing
+     * the instance must close it instead?
+     * <p>
+     * <b>Why this exists.</b> {@link #maybeCloseConsumerManager()} above and
+     * {@code AbstractParallelEoSStreamProcessor.maybeCloseConsumer} split the consumer close by commit mode, and
+     * that split assumes the designated closer is <em>alive</em> at close time. When the poll thread dies - any
+     * exception escaping {@link #controlLoop()} - it never reaches {@code doClose}, and in the consumer-commit
+     * modes the split then left nobody: no {@code consumer.close()}, so no LeaveGroup, so the member's partitions
+     * stayed assigned to a dead instance until {@code max.poll.interval.ms} expired.
+     * <p>
+     * <b>This is not a reconciliation of the two {@code isResponsibleForCommits()} methods.</b> They are an XOR
+     * over commit mode and they have never disagreed - see
+     * {@code docs/solutions/architecture-patterns/two-threads-one-consumer-why-the-commit-seam-keeps-deadlocking.md},
+     * which warns specifically against "fixing" them. What is added here is the case neither of them can express:
+     * the designated closer is dead.
+     * <p>
+     * <b>Derived, never mirrored.</b> Both halves are read from state this class already owns, because a copy of
+     * "the consumer is closed" would be a synchronisation contract nobody wrote
+     * ({@code docs/solutions/architecture-patterns/a-mirror-of-state-another-component-owns-is-a-contract-nobody-wrote.md}).
+     * {@code runState} reaches {@link State#CLOSED} at exactly one place - the statement after
+     * {@link #maybeCloseConsumerManager()} in {@link #doClose()} - so "this system closed it" is
+     * {@code CLOSED && isResponsibleForCommits()} with nothing to keep in step. It is {@code volatile}, and the
+     * future completing is itself the happens-before edge for everything the poll thread did.
+     * <p>
+     * <b>Deliberately false while the poll thread is still alive</b>, which is the {@code closeAndWait}-timed-out
+     * case. Answering "yes, go ahead" there would hand the control thread a consumer another thread is actively
+     * polling - the data race {@link ThreadConfinedConsumer} exists to prevent - so this reports only what it can
+     * prove.
+     * <p>
+     * <b>It also fires on a close that STARTED and threw</b>, not only on a poll thread that never reached
+     * {@code doClose}: {@code runState = CLOSED} is the statement <em>after</em>
+     * {@link #maybeCloseConsumerManager()}, so anything thrown out of that call leaves {@code runState} short of
+     * {@code CLOSED} and the poll thread dead. That is deliberate and is the useful answer in both halves of the
+     * case. If the throw came before {@link ConsumerManager#close(Duration)} claimed ownership, the consumer is
+     * genuinely still open and the control thread's retry closes it - which is the whole point. If it came from
+     * the guarded {@code consumer.close()} itself, the dead poll thread still holds ownership,
+     * {@code tryClaimOwnership()} refuses to steal it, and the retry lands on the warning that already explains
+     * the cost rather than closing a consumer twice. Characterised by
+     * {@code PollerDeathClosesTheConsumerTest.aCloseThatStartedAndThrewIsNotRetriedIntoASecondClose}, which
+     * records that behaviour but - unlike its sibling arm - does not go red without this predicate, and says so
+     * itself. So this paragraph is where the reasoning lives; the test only stops it changing unnoticed.
+     *
+     * @return true when the poll thread has ended (or never started) and this system did not close the consumer
+     */
+    public boolean pollThreadEndedWithoutClosingTheConsumer() {
+        boolean pollThreadFinished = pollControlThreadFuture.map(Future::isDone).orElse(true);
+        boolean thisSystemClosedIt = runState == CLOSED && isResponsibleForCommits();
+        return pollThreadFinished && !thisSystemClosedIt;
+    }
+
     private EpochAndRecordsMap<K, V> pollBrokerForRecords() {
 
         checkStateForPausingSubscriptions();
 
-        log.debug("Subscriptions are paused: {}", pausedForThrottling);
+        if (log.isDebugEnabled()) {
+            log.debug("Subscriptions are paused: {}", subscriptionsArePausedForBackPressure());
+        }
 
         boolean pollTimeoutNormally = runState == RUNNING || runState == DRAINING;
         Duration thisLongPollTimeout = pollTimeoutNormally ? BrokerPollSystem.longPollTimeout
@@ -219,8 +343,11 @@ public class BrokerPollSystem<K, V> implements OffsetCommitter {
 
         log.debug("Poll completed");
 
-        // build records map
-        return new EpochAndRecordsMap<>(poll, wm.getPm());
+        // Build the records map, and take the fetch's own high watermark with it while we are still on the thread
+        // that owns the consumer - see ConsumerManager#logEndOffsetIfKnownWithoutBlocking. The control thread cannot
+        // ask this question later: the consumer is confined here, and by then the answer would belong to a different
+        // fetch.
+        return new EpochAndRecordsMap<>(poll, wm.getPm(), consumerManager::logEndOffsetIfKnownWithoutBlocking);
     }
 
     private void checkStateForPausingSubscriptions() {
@@ -251,14 +378,14 @@ public class BrokerPollSystem<K, V> implements OffsetCommitter {
 
     private final RateLimiter pauseLimiter = new RateLimiter(1);
 
-    private void doPauseMaybe() {
+    private void doPauseMaybe(Set<TopicPartition> pausedNow) {
         // idempotent
-        if (pausedForThrottling) {
+        if (!pausedNow.isEmpty()) {
             log.trace("Already paused");
         } else {
             if (pauseLimiter.couldPerform()) {
                 pauseLimiter.performIfNotLimited(() -> {
-                    doPause();
+                    doPause(pausedNow);
                 });
             } else {
                 if (log.isDebugEnabled()) {
@@ -274,8 +401,11 @@ public class BrokerPollSystem<K, V> implements OffsetCommitter {
      * Pause all assignments
      */
     private void doPause() {
-        if (!pausedForThrottling) {
-            pausedForThrottling = true;
+        doPause(consumerManager.paused());
+    }
+
+    private void doPause(Set<TopicPartition> pausedNow) {
+        if (pausedNow.isEmpty()) {
             log.debug("Pausing subs");
             Set<TopicPartition> assignment = consumerManager.assignment();
             consumerManager.pause(assignment);
@@ -301,7 +431,10 @@ public class BrokerPollSystem<K, V> implements OffsetCommitter {
                 } catch (InterruptedException e) {
                     log.debug("Interrupted waiting for broker poller thread to finish", e);
                 } catch (ExecutionException | TimeoutException e) {
-                    log.error("Execution or timeout exception waiting for broker poller thread to finish", e);
+                    // same reachability one hop further out - e wraps whatever killed the poll thread, including the
+                    // user rebalance listener case above
+                    logWithoutEscaping(e, () ->
+                            log.error("Execution or timeout exception waiting for broker poller thread to finish", e));
                     throw e;
                 }
             }
@@ -330,28 +463,88 @@ public class BrokerPollSystem<K, V> implements OffsetCommitter {
      * If we are currently processing too many records, we must stop polling for more from the broker. But we must also
      * make sure we maintain the keep alive with the broker so as not to cause a rebalance.
      */
+    /**
+     * <b>Diagnostic observation of Kafka's pause state. NOTHING READS THIS TO DECIDE ANYTHING, and
+     * nothing may start.</b>
+     *
+     * <p>Read the comment inside {@link #managePauseOfSubscription()} before touching this. A
+     * {@code volatile} field holding pause state is precisely the mirror confluentinc#857's
+     * back-pressure work deleted, on the grounds that it is a copy of a fact Kafka owns whose
+     * upkeep contract was written nowhere. This is not that, and the difference is not the type - it
+     * is that <b>this value has no consumer</b>. The moment a control path branches on it, it stops
+     * being an observation and becomes the mirror again, with all of that mirror's rebalance-protocol
+     * problems back.
+     *
+     * <p><b>Staleness is expected and is why the timestamp is here.</b> A mirror has to be right; an
+     * observation only has to say when it was taken. A reader seeing "observed 40s ago" knows to
+     * distrust it, which is the property the mirror could never offer.
+     *
+     * <p>It exists because "the consumer is idle" has two opposite causes - paused, or not being
+     * given work - and no instrument could tell them apart. {@code consumer.paused()} cannot be
+     * called from a diagnostic on another thread: {@code KafkaConsumer} is not thread-safe and
+     * {@code ThreadConfinedConsumer}'s guard rejects it, correctly. So the answer has to be recorded
+     * BY the poll thread, and this is the one place per pass that already has it in hand at no extra
+     * consumer call.
+     *
+     * <p>{@code -1} means never observed - distinct from zero, which means observed and none paused.
+     */
+    private volatile int diagnosticPausedPartitionCount = -1;
+
+    /** Wall clock of the observation above; meaningless while the count is {@code -1}. */
+    private volatile long diagnosticPausedObservedAtMs = 0L;
+
+    /**
+     * One line describing what the poll thread last saw of Kafka's pause state, for an assertion
+     * message or a stall report. Safe to call from any thread - it reads the two fields above and
+     * makes no consumer call.
+     */
+    public String describePauseObservation() {
+        int count = diagnosticPausedPartitionCount;
+        if (count < 0) {
+            return "pausedPartitions=NEVER-OBSERVED (poll thread has not completed a pause pass)";
+        }
+        long ageMs = System.currentTimeMillis() - diagnosticPausedObservedAtMs;
+        return "pausedPartitions=" + count + " (observed " + ageMs + "ms ago)";
+    }
+
     private void managePauseOfSubscription() {
-        boolean throttle = shouldThrottle();
-        log.trace("Need to throttle: {}", throttle);
-        if (throttle) {
-            doPauseMaybe();
+        // Read Kafka's pause state ONCE per pass and hand it down, rather than each check asking
+        // again. Deriving the answer from the consumer instead of mirroring it in a field is what
+        // makes the rebalance protocols irrelevant (see subscriptionsArePausedForBackPressure), but
+        // consumer.paused() is a real call on the poll thread's hot path, and this method plus the
+        // three below were making three to five of them per loop iteration.
+        //
+        // A PARAMETER rather than a field on purpose: a local cannot outlive the pass, so there is
+        // no invalidation to get wrong and nothing that can go stale between iterations - which is
+        // exactly the failure mode of the mirror this replaced. It is also strictly fewer calls than
+        // before in the resume path, which used to fetch the set a second time to act on it.
+        Set<TopicPartition> pausedNow = consumerManager.paused();
+        // Diagnostic only - see diagnosticPausedPartitionCount. Recorded here because this is the one
+        // place per pass that already holds the set, so observing it costs no extra consumer call.
+        diagnosticPausedPartitionCount = pausedNow.size();
+        diagnosticPausedObservedAtMs = System.currentTimeMillis();
+        boolean shouldThrottle = shouldThrottle();
+        if (log.isTraceEnabled()) {
+            log.trace("Need to throttle: {}, pausedForBackPressure={}", shouldThrottle, !pausedNow.isEmpty());
+        }
+        if (shouldThrottle) {
+            doPauseMaybe(pausedNow);
         } else {
-            resumeIfPaused();
+            resumeIfPaused(pausedNow);
         }
     }
 
     /**
      * Has no flap limit, always resume if we need to
      */
-    private void resumeIfPaused() {
-        // idempotent
-        if (pausedForThrottling) {
+    private void resumeIfPaused(Set<TopicPartition> pausedNow) {
+        // idempotent, and self-correcting: whatever Kafka still has paused is what gets resumed,
+        // whether we paused it or it survived a cooperative rebalance.
+        if (!pausedNow.isEmpty()) {
             log.debug("Resuming consumer, waking up");
-            Set<TopicPartition> pausedTopics = consumerManager.paused();
-            consumerManager.resume(pausedTopics);
+            consumerManager.resume(pausedNow);
             // trigger consumer to perform a new poll without the assignments paused, otherwise it will continue to long poll on nothing
             consumerManager.wakeup();
-            pausedForThrottling = false;
         }
     }
 
@@ -392,7 +585,7 @@ public class BrokerPollSystem<K, V> implements OffsetCommitter {
      * Wakeup if colling the broker
      */
     public void wakeupIfPaused() {
-        if (pausedForThrottling)
+        if (isSubscriptionsPausedForBackPressure())
             consumerManager.wakeup();
     }
 

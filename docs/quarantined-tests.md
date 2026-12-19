@@ -35,10 +35,33 @@ reporter).
 
 Rules (full discipline in [`docs/testing.md`](testing.md), AGENTS.md, and the `@Quarantined` javadoc):
 
-1. **No quarantine without diagnosis** - undiagnosed red stays red and blocks, on purpose. The
-   repository owner can grant an explicit exception when the blocking cost outweighs the pressure;
-   the entry must say so ("rule-1 exception"), keep the failure signature as its reason, and carry
-   the diagnosis as its open task.
+1. **No quarantine without evidence** - and *evidence* is not the same as a root cause. Either will
+   do: a diagnosed mechanism, **or** a recorded sighting ledger (dates, runs, the failure signature,
+   and what shows it is master-state rather than PR-state). What stays banned is quarantining on a
+   hunch - "it's red sometimes" is not evidence, and a single failure is a sighting, not a ledger.
+
+   **A ledger does not have to be assembled by hand from logs that expire.**
+   `node bin/inflight.mjs codecov test <name>` prints that test's recorded outcome per commit, and
+   `codecov flaky` lists every test ever recorded with more than one outcome - Codecov keeps this far
+   longer than a CI log is retained. It reports **candidates and never a verdict**: two outcomes
+   across two commits fits a regression that landed between them just as well as a flake, which is
+   the distinction this rule exists to make, so it informs the ledger rather than writing it.
+   [`docs/inflight-tool.md`](inflight-tool.md) owns those commands.
+
+   The rule used to demand a diagnosis outright. That was wrong in a way worth recording: it
+   conflated *"we don't know the mechanism"* with *"we don't know whether it's ours"*, and only the
+   second justifies blocking. A test with a sighting ledger **is** a finding - it is known
+   master-state flaky - it simply has no root cause yet. Demanding one before quarantine leaves an
+   undiagnosed red blocking every unrelated PR, which trains everyone to read red as normal; this
+   repo already deleted surefire retries for hiding flakes, and a permanently-red gate destroys the
+   same signal more thoroughly. The tell that the old default was miscalibrated: its only escape
+   hatch was an owner-granted exception, so every undiagnosed red had to be escalated to the owner
+   or left blocking - the rule had no path a contributor could take on the evidence they had.
+
+   The bar it does NOT lower: quarantine still defers rather than forgives. The lane keeps running
+   the test, the registry keeps it loud, and rule 5 still blocks a release while the list is
+   non-empty. And it is never a licence to label something "just a flaky test" - that is the label
+   the drain-zombie carried right up until it turned out to be a real product bug.
 2. **Quarantine is master-state, not PR-state** - see AGENTS.md, Testing.
 3. **Re-enable = the owning fix PR deletes the annotation AND this entry in the same commit**, after
    merging master - atomically restoring the test to the gating lane.
@@ -59,28 +82,43 @@ Rules (full discipline in [`docs/testing.md`](testing.md), AGENTS.md, and the `@
 
 ## Currently quarantined
 
-Every entry below is a timing flake rather than a deterministic failure, so all carry
-`flapping = true`: a pass proves nothing and the lane reports it without demanding action. All
-were hidden by the surefire retry until astubbs#224 removed it.
+**The registry is empty.** No test currently carries `@Quarantined` - the checklist below has no
+entries, and that is the state to preserve rather than a gap to fill. Every entry that has ever stood
+here has gone, and none of them by a lapse - they are worth reading as a set, because the five exits
+below are five different things "un-quarantining" can mean:
 
-- [ ] `ProducerManagerTest.producedRecordsCantBeInTransactionWithoutItsOffsetDirect` - fails inside
-  the shared `BlockedThreadAsserter#assertUnblocksAfter` helper rather than in the test's own
-  assertions, so the same signature can surface from any test that uses it. The unblocker is
-  scheduled *before* the elapsed clock starts, so the measured window begins later than the delay it
-  is compared against and is systematically short by however long arming the scheduler takes;
-  `isAtLeast(unblocksAfter)` then fails by a millisecond or two under load. Seen as `getElapsed()
-  expected to be at least PT20S but was PT19.998S` - 2ms short on a 20s bound - on a PR whose diff
-  contained no Java at all, which is what rules out PR-state under rule 2. Diagnosis in
-  [`docs/inflight/test-untracked-ci-flakes.md`](inflight/test-untracked-ci-flakes.md).
-  Owner: PR astubbs#262, which anchors the measurement to a nanos stamp taken just before
-  `schedule()`, leaving the residual error sub-millisecond and in the safe direction.
+- `RegistrationRaceStaleResidentIT.freshArrivalCollidingWithStaleShardResidentMustStillGetProcessed`
+  is the **flake diagnosed and fixed** case. It was quarantined on a sighting ledger with no
+  mechanism; the mechanism turned out to be its own staging rather than PC. Its stage 1 produced four
+  records more than the out-for-processing target, and with its processing gate closed nothing ever
+  retires, so records-in-shards sat permanently over the record-intake threshold, PC paused the
+  partition for back pressure, and the stage-2 records carrying the pause point were never fetched.
+  It passed at all only by racing a poll already in flight. Stage 1 is now derived from the buffer
+  size, the precondition is asserted rather than left mute, and the reproduction was re-proved red
+  against the defect. Diagnosis, arms and numbers:
+  [`docs/solutions/test-flakiness/the-setup-guard-was-waiting-on-records-back-pressure-had-stopped-fetching-2026-09-07.md`](solutions/test-flakiness/the-setup-guard-was-waiting-on-records-back-pressure-had-stopped-fetching-2026-09-07.md).
+  **It has since failed again on the same setup guard** - not re-quarantined, and this paragraph
+  stands as the record of the fix; the *Seen again after being called fixed* section of
+  [`docs/inflight/test-untracked-ci-flakes.md`](inflight/test-untracked-ci-flakes.md) carries the
+  sightings and why two in a day is not a rate.
+- `MultiInstanceRebalanceTest.largeNumberOfInstances` is the **wrong-shelf** case, and the one worth
+  not misreading as a fix. Nothing about it was repaired: its residual failures were measured as the
+  Kafka consumer group protocol under this profile's churn rate, so it is a measurement whose output
+  is a pass rate, not a test that can be red or green. Quarantine defers a defect, and there is no
+  defect here to defer - it now carries `@Tag("capacity")`, which the required `Performance Tests`
+  lane excludes and the scheduled `experiments` workflow still runs. The deterministic correctness
+  twin `scriptedChurnRoundsCompleteWithoutStall` keeps those code paths gated. Decision:
+  [`docs/inflight/test-largenumberofinstances-cannot-gate-a-merge.md`](inflight/test-largenumberofinstances-cannot-gate-a-merge.md).
+- `ProducerManagerTest.producedRecordsCantBeInTransactionWithoutItsOffsetDirect` is the **rule-3
+  re-enable**: astubbs#265 deleted the wall-clock assertion that flaked, and astubbs#262, its owner,
+  deleted the annotation and its entry together.
+- `OffsetEncodingBackPressureTest.backPressureShouldPreventTooManyMessagesBeingQueuedForProcessing`
+  is the **product-side** one: diagnosed and fixed on master by astubbs#351 - it asserted an offset it
+  had itself frozen.
+- `ProducerManagerTest.aRevokeTimeCommitIncludesTheOffsetOfEveryRecordItAlreadyProduced` is a second
+  **deterministic, product-side** fix: the revoke-path commit ran on the broker-poll thread without
+  draining the controller's work mailbox first, so a transaction could omit the offset of a record it
+  contained. Diagnosed on astubbs#436, fixed on astubbs#466 by handing the commit to the control
+  thread instead - write-up:
+  [`docs/solutions/logic-errors/the-revoke-path-commit-did-not-drain-the-mailbox-2026-09-07.md`](solutions/logic-errors/the-revoke-path-commit-did-not-drain-the-mailbox-2026-09-07.md).
 
-- [ ] `OffsetEncodingBackPressureTest.backPressureShouldPreventTooManyMessagesBeingQueuedForProcessing` -
-  **UNDIAGNOSED, quarantined as an explicit rule-1 exception by owner decision**: at 4/45 it is the
-  most frequent tracked flake and blocked every PR. Fails as `ConditionTimeout` at the
-  `getHighestSeenOffset()` assertion - the committed high-water mark never reaches
-  `expectedHighestSeen` (139), with a different actual each run (136 and 132 seen). An earlier
-  quarantine attributed it to the retry-delay sleep and was reverted: that code runs *after* the
-  failing assertion, so it cannot be the cause. No owner - diagnosing it is the open task; the
-  unverified hypothesis and its falsification path are in
-  [`docs/inflight/test-untracked-ci-flakes.md`](inflight/test-untracked-ci-flakes.md).

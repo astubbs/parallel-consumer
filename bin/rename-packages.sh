@@ -404,7 +404,7 @@ RESIDUE_KNOWN='confluentinc/cp-kafka|the live integration-test broker image, tra
 #   .semaphore/         legacy Confluent internal CI, retained but inactive on the fork. Also checked,
 #                       for the same reason: it holds no reference today.
 FROZEN_PREFIXES="\
-CHANGELOG.adoc
+CHANGELOG.md
 README.adoc
 NOTICE
 LICENSE
@@ -420,7 +420,7 @@ bin/test-check-copyright-headers.sh"
 # survives there LEGITIMATELY. The check prints every match it skipped in each of these, so the
 # exclusion is auditable rather than a silent hole. Justify any addition, in writing, here:
 #
-#   CHANGELOG.adoc      release notes. The `=== Breaking` entry NAMES the old Maven coordinate as
+#   CHANGELOG.md        release notes. The `### Breaking` entry NAMES the old Maven coordinate as
 #                       history and must keep saying so. AGENTS.md separately forbids a PR editing
 #                       this file at all, bar correcting a claim that has become false - which is
 #                       what the PROSE_GUARDS below are for, a human's job, not something to sweep.
@@ -454,7 +454,7 @@ bin/test-check-copyright-headers.sh"
 # and protect exactly the lines they protect in the template. Verified, not assumed. Excusing it would
 # have dropped a real check over ~1000 lines to save a mechanism that already works.
 SWEEP_EXCLUDE="\
-CHANGELOG.adoc
+CHANGELOG.md
 docs/plans/
 docs/solutions/
 docs/inflight/
@@ -517,7 +517,7 @@ FREEZE_ID_ERE='freeze-(begin|end)[(]([A-Za-z0-9_.-]+)[)]'
 
 # Excluded from both the rewrite and the completeness check, because they must carry the old spelling
 # as DATA. Matched on BASENAME, not on a hardcoded path, so moving or renaming this script cannot
-# silently switch the exclusion off - the lesson bin/check-shell-sigpipe.sh already learned.
+# silently switch the exclusion off - the lesson the `sigpipe-into-grep-q` rule already learned.
 SELF_BASENAMES="\
 rename-packages.sh
 test-rename-packages.sh"
@@ -547,8 +547,8 @@ test-rename-packages.sh"
 # `path|ERE|what to write instead` form, and --defer-prose keeps working for it.
 PROSE_GUARDS="\
 src/docs/README_TEMPLATE.adoc|drop-in replacement.*package.*are unchanged|Java packages \*move\*|The drop-in claim stops being TRUE and must not merely be qualified. Plan s8 drafts the replacement: say the packages MOVE from io.confluent.parallelconsumer to bz.stub.parallelconsumer, that the API itself is unchanged, and give the one-line sed under == Upgrading.
-CHANGELOG.adoc|only required change is the Maven groupId|two changes are required|The rename adds a second required change - every import moves - so this becomes a factual error the moment it lands. AGENTS.md allows exactly one changelog edit in a PR: correcting an existing claim that is now false. Rewrite that sentence. Do NOT add a new entry - the 0.6.0.0 section is generated at release time from the commit log.
-CHANGELOG.adoc|library API is otherwise unchanged|Rewrite your imports|Same class as the sentence above, in the === Breaking bullet: after the rename the caller's code changes too, so 'otherwise unchanged' reads as a promise the release does not keep. Correct it in place."
+CHANGELOG.md|only required change is the Maven groupId|two changes are required|The rename adds a second required change - every import moves - so this becomes a factual error the moment it lands. AGENTS.md allows exactly one changelog edit in a PR: correcting an existing claim that is now false. Rewrite that sentence. Do NOT add a new entry - the 0.6.0.0 section is generated at release time from the commit log.
+CHANGELOG.md|library API is otherwise unchanged|Rewrite your imports|Same class as the sentence above, in the ### Breaking bullet: after the rename the caller's code changes too, so 'otherwise unchanged' reads as a promise the release does not keep. Correct it in place."
 
 # Rename detection is a similarity matrix over unmatched paths, and git gives up above
 # diff.renameLimit with a warning that is easy to miss, then reports add+delete. 264 files move
@@ -799,8 +799,16 @@ is_sweep_excluded() { # <path> - excluded from the COMPLETENESS CHECK. Deliberat
     is_self "$1"
 }
 
-frozen_lines() { # <file> -> line numbers inside a freeze region, markers included
-    awk -v b="$FREEZE_BEGIN_ERE" -v e="$FREEZE_END_ERE" '
+frozen_lines() { # <file> -> line numbers inside a freeze region, markers included, COMMA-separated
+    # Comma, not newline, and it is not cosmetic. Both readers below take this set through `awk -v`,
+    # and a -v assignment containing a newline is rejected outright by BSD awk - "awk: newline in
+    # string" - which is a diagnostic on stderr, not a non-zero exit. So on macOS both filters lost
+    # their frozen set while the run carried on: has_rewritable_match saw no match outside a freeze
+    # region, every file carrying a marker was dropped from the rewrite list, and the script printed
+    # "already applied, nothing to do" over a tree it had not touched. The freeze feature was dead on
+    # the platform, silently, exactly as the FREEZE_ID_ERE comment above predicts for a bracket
+    # expression - same failure, one construct along.
+    awk -v b="$FREEZE_BEGIN_ERE" -v e="$FREEZE_END_ERE" 'BEGIN { ORS = "," }
         $0 ~ b { f = 1; print NR; next }
         $0 ~ e { f = 0; print NR; next }
         f      { print NR }
@@ -811,7 +819,7 @@ frozen_lines() { # <file> -> line numbers inside a freeze region, markers includ
 # copy-pasted into each. They differ only in which field carries the line number, and the thing that
 # must never happen is the rewrite and the completeness check disagreeing about what is frozen - so
 # they read the set from one place.
-AWK_FROZEN_SET='BEGIN { n = split(frozen, a, "\n"); for (i = 1; i <= n; i++) if (a[i] != "") fz[a[i]] = 1 }'
+AWK_FROZEN_SET='BEGIN { n = split(frozen, a, ","); for (i = 1; i <= n; i++) if (a[i] != "") fz[a[i]] = 1 }'
 
 has_freeze_marker() { # <file> - cheap gate, so the line-set scan runs only where it can matter
     grep -qE "$FREEZE_BEGIN_ERE" "$1" 2>/dev/null
@@ -1311,7 +1319,7 @@ ensure_modifications_line() { # <path>
     header="$(head -"$HEADER_WINDOW" "$f")"
     # Herestrings, never `printf | grep -q`: grep -q exits at its first match, the writer takes
     # SIGPIPE, and under pipefail the pipeline then reads as FALSE - so a file that DID match is
-    # classified as one that did not. bin/check-shell-sigpipe.sh fails the build over this.
+    # classified as one that did not. bin/lib/source-patterns.mjs fails the build over this.
     grep -q "Copyright (C).*Confluent" <<<"$header" || return 0
     if grep -q "Modifications Copyright (C).*${MODS_HOLDER}" <<<"$header"; then
         MODS_LINE_PRESENT=$((MODS_LINE_PRESENT + 1))
@@ -1865,10 +1873,10 @@ if [ -s "$MANUAL_FOLLOWUPS" ]; then
 fi
 echo
 echo "  NOT covered here, and NOT green merely because this exited 0:"
-echo "   - The mutation lane EXITS 0 when it matches nothing. On the first PR after this lands,"
-echo "     change a class under the decidable packages and read the job summary for a mutation score"
-echo "     and a survivor list. A green tick carrying 'nothing to mutate, skipping' is the FAILURE"
-echo "     mode, not the pass."
+echo "   - The mutation lane no longer exits 0 when its scope matches nothing - it exits 2, and 3"
+echo "     for a genuine skip. Read the exit code, not the tick. On the first PR after this lands,"
+echo "     change a class under the decidable packages and confirm the job summary carries a"
+echo "     mutation score and a survivor list."
 echo "   - ArchUnit rules pin package names as STRINGS and pass vacuously when they select nothing."
 echo "     Break one on purpose and watch it go red before believing the suite still guards anything."
 echo

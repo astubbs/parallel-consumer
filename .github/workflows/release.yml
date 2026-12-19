@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Antony Stubbs and contributors
+
 # Cut a release (tag-as-truth, dispatch-triggered).
 #
 # maven-release-plugin's release:prepare bumps poms, makes the two release commits, tags vX,
@@ -37,6 +39,7 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v6
         with:
@@ -95,6 +98,32 @@ jobs:
             echo "::error::Tag v${{ inputs.releaseVersion }} already exists."; exit 1
           fi
 
+      - name: Extract the release notes
+        env:
+          RELEASE_VERSION: ${{ inputs.releaseVersion }}
+        run: |
+          # CHANGELOG.md is Markdown, so the release body is its `## <version>` section verbatim -
+          # nothing is converted. It is extracted here, before release:prepare commits, tags or
+          # deploys anything, so a missing or empty section fails while it is still cheap. There is
+          # no fallback body: an auto-generated commit list on the release page is indistinguishable
+          # from the curated notes having silently vanished (astubbs#197). CHANGELOG.md is identical
+          # at master and at the tag, because release:prepare only rewrites poms. A dry run rehearses
+          # this step too, and the notes land in the job summary either way.
+          awk -v h="## $RELEASE_VERSION" '
+            $0 == h {grab=1; next}
+            /^## / && grab {exit}
+            grab {print}
+          ' CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/release-notes.md"; then
+            echo "::error::CHANGELOG.md has no '## $RELEASE_VERSION' section, or it is empty. Refusing to release without notes."
+            exit 1
+          fi
+          {
+            echo "## Release notes for v$RELEASE_VERSION"
+            echo
+            cat "$RUNNER_TEMP/release-notes.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: git identity
         run: |
           git config user.name "github-actions[bot]"
@@ -124,31 +153,34 @@ jobs:
             -pl '!:parallel-consumer-examples,!:parallel-consumer-example-core,!:parallel-consumer-example-metrics,!:parallel-consumer-example-streams,!:parallel-consumer-example-vertx,!:parallel-consumer-example-reactor' \
             clean deploy -DskipTests
 
+      - name: Wait for Maven Central to serve the release
+        if: ${{ !inputs.dryRun }}
+        env:
+          RELEASE_VERSION: ${{ inputs.releaseVersion }}
+        run: |
+          # The deploy above returns once Central has VALIDATED the bundle (pom.xml, central-publishing:
+          # waitUntil). Publishing is Central's side and took over thirty minutes for 0.6.0.0, past the
+          # plugin's own ceiling - which failed the run with every artefact already published and left
+          # the release page unposted. So the wait is here, long, and a warning when it runs out: the
+          # artefacts are Central's responsibility once validated, and the release page still goes up.
+          URL="https://repo1.maven.org/maven2/bz/stub/parallelconsumer/parallel-consumer-core/$RELEASE_VERSION/parallel-consumer-core-$RELEASE_VERSION.pom"
+          for i in $(seq 1 90); do
+            if curl -sfI "$URL" >/dev/null; then echo "$RELEASE_VERSION is fetchable from Maven Central"; exit 0; fi
+            sleep 60
+          done
+          echo "::warning::$RELEASE_VERSION was validated by Central but is not fetchable from repo1 after 90 minutes. Check https://central.sonatype.com/publishing/deployments before announcing."
+
       - name: GitHub release
         if: ${{ !inputs.dryRun }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_VERSION: ${{ inputs.releaseVersion }}
         run: |
-          # Use our curated CHANGELOG.adoc section as the release notes (not --generate-notes). This step
-          # runs at tag vX (the deploy step already checked it out), so CHANGELOG.adoc is present. Extract
-          # the "== <releaseVersion>" AsciiDoc section, convert it to Markdown (GitHub renders Markdown:
-          # "=== Heading" -> "### Heading", AsciiDoc "https://url[text]" -> "[text](https://url)"), and pass
-          # it via --notes-file. Fall back to --generate-notes if the section is missing/empty so a release
-          # never fails for lack of notes.
-          notes="$(mktemp)"
-          awk -v h="== ${{ inputs.releaseVersion }}" '
-            $0 == h {grab=1; next}
-            /^== / && grab {exit}
-            grab && /^\/\// {next}
-            grab {print}
-          ' CHANGELOG.adoc \
-            | sed -E 's/^=== /### /; s#(https?://[^[]+)\[([^]]+)\]#[\2](\1)#g' > "$notes"
-          if [ -s "$notes" ]; then
-            gh release create "v${{ inputs.releaseVersion }}" --title "v${{ inputs.releaseVersion }}" --notes-file "$notes"
-          else
-            echo "::warning::No CHANGELOG section for ${{ inputs.releaseVersion }}; using auto-generated notes."
-            gh release create "v${{ inputs.releaseVersion }}" --title "v${{ inputs.releaseVersion }}" --generate-notes
-          fi
+          # The body is the `## <version>` section of CHANGELOG.md, extracted and validated by the
+          # "Extract the release notes" step BEFORE anything was committed, tagged or deployed.
+          # Deliberately NOT --generate-notes: a commit-list body is what a reader gets when the
+          # curated notes silently go missing, which is the failure this pipeline had (astubbs#197).
+          gh release create "v$RELEASE_VERSION" --title "v$RELEASE_VERSION" --notes-file "$RUNNER_TEMP/release-notes.md"
 
       - name: Clean release plugin state
         if: always()

@@ -1,5 +1,10 @@
 # Package rename `io.confluent.parallelconsumer.*` → `bz.stub.parallelconsumer.*`
 
+<!-- inflight-type: task -->
+<!-- inflight-impact: coordination -->
+<!-- inflight-vetted: 2026-09-07 - still live cross-branch context, because the rename is not finished across branches: the root `AGENTS.md` still carries its "IN FLIGHT: rename your branch BEFORE you merge master" section, though every open PR head except astubbs#8 (`features/retry-dlq`, deliberately excluded as too old) now has `parallel-consumer-core/src/main/java/bz/`, so that section is close to retirable. Re-checked the mechanised claims on master - `bin/rename-packages.sh --verify-only` and `bin/ci-mutation-test.sh`'s exit 2/3 both exist, `TestConventionRules` names the new package, and `KafkaSanityTests` carries the repaired `{@link bz.stub.parallelconsumer.internal.BrokerPollSystem}` form -->
+
+
 The package-rename project's entry. Branches working the rename keep their own account of it at this
 same path, so when they converge git raises a conflict and whoever resolves it reads both and combines
 them into the single entry for the project. That is deliberate, and more reliable than a
@@ -53,8 +58,10 @@ class of failure that reports success, and the next namespace-wide change will m
   findings that govern its design, and rewrites the escaped form explicitly.
 - **The mutation gate failed open.** Stale, `bin/ci-mutation-test.sh` matched nothing, printed
   `PIT: no core main-source classes changed - nothing to mutate, skipping` and exited 0 - green
-  forever while scoring zero mutants. Its patterns now name `bz.stub.parallelconsumer`; the standing
-  instruction is unchanged - assert the lane actually scores mutants, do not accept the tick.
+  forever while scoring zero mutants. Its patterns now name `bz.stub.parallelconsumer`, and the
+  standing instruction is no longer only an instruction: the script validates its scope against the
+  tree and exits 2 when it matches nothing, exit 3 for a genuine skip
+  ([`ci-mutation-testing.md`](ci-mutation-testing.md)).
 - **An ArchUnit rule could go vacuous silently.** `TestConventionRules.java` pins a fully-qualified
   class name as a *string*; stale, the condition never fires and the rule passes, so the guard keeping
   Docker-dependent tests out of surefire quietly stops guarding. `failOnEmptyShould` does not catch it.

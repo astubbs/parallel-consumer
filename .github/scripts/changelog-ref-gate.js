@@ -1,7 +1,10 @@
+// Copyright (C) 2026 Antony Stubbs and contributors
+
 // Pure logic behind the "Verify new changelog entries cite an issue" step in
-// .github/workflows/pr-checklist.yml. It lives here rather than inline in the workflow YAML so it
-// can be unit tested - the same job runs changelog-ref-gate.test.js before the gate, so a
-// regression here fails the PR Checklist rather than silently misjudging changelogs.
+// .github/workflows/repo-hygiene.yml (the `repo: hygiene` job, where the former PR Checklist steps
+// now live). It lives here rather than inline in the workflow YAML so it can be unit tested - the
+// same job runs changelog-ref-gate.test.js before the gate, so a regression here fails the required
+// check rather than silently misjudging changelogs.
 //
 // This is a reminder for ourselves, not a defence against someone gaming it. Where being exactly
 // right would need real cleverness, it takes the simple option and says so: a check nobody can
@@ -40,14 +43,14 @@ function citesIssue(entry) {
 // on every CI PR.
 const SECTIONS_REQUIRING_AN_ISSUE = ["Breaking", "Improvements", "Fixes", "Examples"];
 
-const isBullet = line => /^\s*\*\s+\S/.test(line);
+const isBullet = line => /^\s*[-*]\s+\S/.test(line);
 
 function headingOf(line) {
-  const match = line.match(/^===\s+(.+?)\s*$/);
+  const match = line.match(/^###\s+(.+?)\s*$/);
   return match ? match[1] : null;
 }
 
-/** Asciidoc bullets added by this diff. */
+/** Markdown bullets (`-` or `*`) added by this diff. */
 function addedBullets(patch) {
   return (patch || "")
     .split(/\r?\n/)
@@ -56,12 +59,13 @@ function addedBullets(patch) {
 }
 
 /**
- * The `=== Section` an entry sits under, found in the CHANGELOG ITSELF rather than in the diff.
+ * The `### Section` an entry sits under, found in the CHANGELOG ITSELF rather than in the diff.
  *
  * Reading the file is the whole trick, and it is worth saying why, because inferring the section
- * from the patch looks obviously fine and is not: git has no funcname pattern for asciidoc, so a
- * hunk header for this file reads `@@ ... @@ endif::[]` rather than the heading. Entries are also
- * one long line each, so three lines of context rarely reach back to a heading either. An earlier
+ * from the patch looks obviously fine and is not: no Markdown funcname pattern is configured for
+ * this file, so a hunk header carries whatever prose line git's default pattern matched last, not
+ * the `### Section` heading. Entries are also one long line each, so three lines of context rarely
+ * reach back to a heading either. An earlier
  * version inferred from the patch, got null for essentially every real entry, and - because an
  * unknown section counted as exempt - passed everything silently. The job already checks the repo
  * out, so the real file is right there.

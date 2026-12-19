@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Antony Stubbs and contributors
+
 name: review gate
 
 # The REVIEW GATE. It does not review anything, and it costs nothing to run - no Claude
@@ -24,15 +26,26 @@ name: review gate
 #
 # IT NO LONGER ASKS WHETHER THE REVIEW COVERED THE CURRENT HEAD. It used to, and the strict
 # implementation is archived at the tag `archive/review-gate-strict-head-freshness` with the
-# reasoning in docs/inflight/parked-strict-review-gate-freshness.md. Short version: strict is
-# the stronger guarantee, but per-push coverage already comes from an auto-reviewer, and
-# enforcing strictness here cost a write-scoped job on every review route plus a page of
-# timestamp plumbing. Do not re-add it without reading that entry.
+# reasoning in docs/inflight/ci-strict-review-gate-freshness.md. Short version: strict is
+# the stronger guarantee, but enforcing it here cost a page of timestamp plumbing, and the
+# per-push coverage it protected came from an auto-reviewer - which was switched off on
+# 2026-08-19 on cost grounds and now runs on request only. The gap that leaves is accepted
+# deliberately; docs/ci.md, "The gate asks ...", owns why. Do not re-add strictness without
+# reading that entry. (An earlier version of this comment also charged strictness for the
+# `actions: write` scope on the refresh-gate jobs; that was wrong - the scope is a cost of the
+# check being produced by a `pull_request` workflow, and it survives leniency unchanged.)
 #
 # THE JOB NAME `claude-review` IS AN API. It is a required status check in the master ruleset
 # (`gh api repos/astubbs/parallel-consumer/rules/branches/master`), matched by name. Rename the
 # job and the ruleset silently stops being satisfied by anything - same convention, and same
 # hazard, as the job names in repo-hygiene.yml.
+#
+# THE HUMAN HALF, `review: human LGTM`, LIVES IN human-lgtm.yml, NOT HERE. It moved out so that
+# human-lgtm-reask.yml can re-run it when the owner reviews, by re-running a whole run of that
+# workflow, without re-running `claude-review` along with it. human-lgtm.yml's header has the
+# reasoning. Do not add a `pull_request_review` trigger here: `claude-review`'s bot exemption
+# would skip it on a review submitted by `claude[bot]`, and a skipped job reports success to a
+# required check.
 #
 # One thing the on-demand split quietly fixes: because this file no longer invokes
 # `claude-code-action`, the action's workflow-validation guard no longer applies to it. A PR
@@ -138,3 +151,4 @@ jobs:
           gh api "repos/$REPO/issues/$PR_NUMBER/comments" --paginate \
               --jq '.[] | "<!-- check-review-posted \(env.MARKER_TOKEN) \(.created_at) \(.user.login) -->", (.body // "")' \
             | bash bin/check-review-posted.sh "$MARKER_TOKEN"
+

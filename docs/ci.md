@@ -6,20 +6,52 @@ agent regardless of CI live in AGENTS.md; this is the reference behind them.
 
 ## Reading a failed job's log
 
-The `--log` flag on `gh run view` refuses while *any* job in the run is still going ("logs will be
-available when it is complete"), and `--log-failed` is often empty for a Maven job, because the
-failure text is ordinary stdout rather than an `::error::` annotation. Neither means the log is
-unavailable. Fetch the job directly - this works as soon as **that job** finishes, regardless of the
-rest of the run:
+**Every route here can hand you an incomplete log that looks complete, so the retrieval order is part
+of the diagnosis, not a detail.**
+[`docs/solutions/workflow-issues/gh-run-view-log-truncation.md`](solutions/workflow-issues/gh-run-view-log-truncation.md)
+**owns the routes and the incidents**; what follows is the part you need before your first command.
+
+**For a chaos or broker integration-test failure, go to the uploaded test-report artifact first.**
+The counts are XML attributes and the `AMBIENT PROBE AUTOPSY` is captured inside `system-out`, so
+neither depends on the console stream surviving:
 
 ```bash
-jid=$(gh run view <run-id> -R astubbs/parallel-consumer --json jobs --jq '.jobs[] | select(.name=="Integration Tests") | .databaseId')
-gh api "repos/astubbs/parallel-consumer/actions/jobs/$jid/logs" > /tmp/job.log
+gh run download <run-id> -R astubbs/parallel-consumer -p 'chaos-suite-reports-*' -D /tmp/reports   # one artifact per shard
+# then parse /tmp/reports/**/failsafe-reports/TEST-*.xml - `errors`/`failures` are attributes
 ```
 
-Then grep it: `Tests run:`, `<<< FAILURE`, and for broker integration tests the
-`=== AMBIENT PROBE AUTOPSY ===` block, which classifies contention-vs-bug before you start reading
+**For anything else, the run-logs archive**, which cannot truncate:
+
+```bash
+gh api repos/astubbs/parallel-consumer/actions/runs/<run-id>/logs > /tmp/logs.zip   # add /attempts/<n> for a re-run
+unzip -p /tmp/logs.zip '*<job name>*.txt' > /tmp/job.log
+```
+
+Two routes that read as authoritative and are not:
+
+- **`gh run view --job <id> --log` silently truncates.** It returned 990 lines of a ~5000-line chaos
+  job on astubbs#357, cutting inside a *passing* test and then appending the post-job steps - so the
+  file ends with cleanup and looks whole. Three separate sessions have filed a wrong diagnosis from
+  it. Convenience only.
+- **`gh api .../actions/jobs/<id>/logs` can exit 1 having written nothing**, with
+  `the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway`
+  on **stderr** - the one stream a `>` redirect does not capture, so you get an empty file and a job
+  that appears to have no log. With the flag it still dies mid-stream on a large log
+  (`read: operation timed out`), leaving a partial file with no marker.
+
+**Check completeness before you diagnose, whichever route you used**: the log must end with a real
+terminal marker - `Tests run:`, `BUILD SUCCESS`/`BUILD FAILURE`, or the post-job cleanup *of the step
+you care about*. **A grep for a failure signature returning zero on a truncated log is a false
+negative that reads exactly like a clean run**, and the more systematically you grep, the more
+confident the wrong answer becomes.
+
+Then grep: `Tests run:`, `<<< FAILURE`, and for broker integration tests the
+`AMBIENT PROBE AUTOPSY` block, which classifies contention-vs-bug before you start reading
 stack traces (see [`docs/testing.md`](testing.md)).
+
+`gh run view --log` also refuses while *any* job in the run is still going ("logs will be available
+when it is complete"), and `--log-failed` is often empty for a Maven job, because the failure text is
+ordinary stdout rather than an `::error::` annotation. Neither means the log is unavailable.
 
 ## Workflows
 
@@ -30,49 +62,145 @@ document. This section is the detail behind it.
 - **`maven.yml`** - build and test on every push/PR. PRs run two tiers in parallel: split suites on
   the pom's default Kafka version (`bin/ci-unit-test.sh`, `bin/ci-integration-test.sh`,
   `bin/performance-test.sh`) for fast feedback, and an experimental Kafka 4.x compatibility check
-  (`bin/ci-build.sh`). Also carries the seconds-fast Quarantine Audit job, SpotBugs, duplicate
-  detection, PR-scoped mutation testing (PIT), and dependency vulnerability scanning. Push to
+  (`bin/ci-build.sh`). It also carries the **`Chaos Pain Suite`**, the per-PR ambient tripwire,
+  as four shard jobs (`Chaos Pain Suite 1/4` to `4/4`) - it moved here from the self-hosted box on
+  2026-08-26 and was split on 2026-09-03; see
+  ["Chaos does not need the self-hosted box"](#chaos-does-not-need-the-self-hosted-box) and
+  ["Chaos runs as four shards"](#chaos-runs-as-four-shards). Every shard is
+  **gating**, like the job they replaced: a chaos RED is a real finding. The **`Integration
+  Tests`** lane is likewise two gating shards since astubbs#442 - a named heavy set and a
+  catch-all defined by subtraction; see
+  ["The Integration Tests lane runs as two shards"](#the-integration-tests-lane-runs-as-two-shards). It also carries two
+  batched jobs: **`static: analysis`** - Infer then SpotBugs, the cheaper signal first - and
+  **`scan: repo`** - the two duplication scanners and dependency vulnerability review, no build.
+  In both, each step keeps the name of the job it used
+  to be (`static: infer`, `static: spotbugs`; `dups: clones`, `dups: similarity`,
+  `deps: vulnerabilities`), so a red
+  step still reads the way the red check did. **`deps: whole-tree CVE scan` was folded into
+  `scan: repo` too and came back out on 2026-09-09** - it is its own job and its own check again,
+  deliberately not required: see the not-required table below. **`Mutation Tests (PIT, PR-scoped)` was folded into
+  `scan: repo` too and had to be pulled back out** - see
+  ["A required check must not wait on a non-gating lane"](#a-required-check-must-not-wait-on-a-non-gating-lane).
+  It is a job again, `continue-on-error` on its two steps rather than on the job. Both batched jobs guard their `if:`
+  with `!cancelled()` rather than leaning on the implicit `success()`, because each one `needs:
+  prepare-deps` and a **required check that is skipped waits forever** instead of going red - so a
+  transient cache failure would otherwise wedge every PR. The batched steps still run, fall back to
+  a prefix-key cache restore, and go red honestly if they genuinely cannot resolve. Push to
   master runs a single full `bin/ci-build.sh` on the default Kafka version to gate SNAPSHOT
   publishing. All jobs use explicit `cache/restore` with rotating keys from the `prepare-deps`
   job - never `setup-java cache: 'maven'`.
 - **`publish.yml`** - publishes to Maven Central on every push to `master`. The pom version is the
   source of truth: `-SNAPSHOT` versions deploy as snapshots, non-snapshot versions deploy as full
   releases (and create a git tag + GitHub release). See [`docs/releasing.md`](releasing.md).
-- **`copyright.yml`** - header conformance via `bin/check-copyright-headers.sh` (its self-test
-  `bin/test-check-copyright-headers.sh` runs first, then the real scan) on every push/PR.
-  GitHub-hosted; needs `fetch-depth: 0` so the fork-point commit is in history. Rules:
-  [`docs/copyright.md`](copyright.md).
 - **`quarantine-lane.yml`** - runs the `@Quarantined` tests on every PR push, every push to master,
   and on dispatch. Its job is the **required** check `tests`, so the job name is an API here too -
   but the test-running step is `continue-on-error`, so red quarantined tests cannot block a merge.
-  See [`docs/testing.md`](testing.md).
-- **`pr-checklist.yml`** - hosts the PR-body gates: the template checklist (rule in AGENTS.md, PR
-  Discipline), the changelog-citation gate (`changelog-ref-gate.js`, see
-  [`docs/releasing.md`](releasing.md)) and the issue-reference gate (`issue-ref-gate.js`, see
-  [`docs/issue-references.md`](issue-references.md)).
+  Reporting is **two steps, and the split is the point**: `bin/quarantine-lane-report.sh` classifies
+  and *may* fail the job (its lane-leak self-check is what proves the lane ran only quarantined
+  tests), then a separate `continue-on-error` step posts the comment, so a rate limit while
+  commenting cannot red a healthy lane. **Both reporting steps run even when the registry is
+  empty** - gated on the emptiness check having run, not on its answer - because the PR that removes
+  the LAST quarantine is the one that has to retract the previous push's "delete the annotation and
+  the registry entry" comment; the execution steps are still skipped, there being nothing to run.
+  See [`docs/testing.md`](testing.md), and
+  [`docs/solutions/workflow-issues/the-run-that-had-to-retract-was-the-one-gated-silent-2026-09-02.md`](solutions/workflow-issues/the-run-that-had-to-retract-was-the-one-gated-silent-2026-09-02.md)
+  for the class.
+- **The PR-body gates** - formerly the `PR Checklist` job in `pr-checklist.yml`, now the tail of
+  `repo: hygiene` in `repo-hygiene.yml` (folded 2026-09-07; the old context has since been removed
+  from the ruleset, see below): the template checklist (rule in AGENTS.md, PR Discipline), the
+  changelog-citation gate (`changelog-ref-gate.js`, see [`docs/releasing.md`](releasing.md)), the
+  issue-reference gate (`issue-ref-gate.js`, see [`docs/issue-references.md`](issue-references.md)),
+  the file-reference gate (`file-ref-gate.js`, see [`docs/citations.md`](citations.md)), which fails
+  a cited repo path that does not exist - whole tree, so a deletion that strands a citation fails the
+  PR that made it - and the roadmap stage gate (`roadmap-stage-gate.js`). Each gate's logic is a
+  unit-tested module and its self-test runs first, so a broken rule fails loudly rather than
+  passing - or failing - every PR silently. The self-test step **discovers**
+  `.github/scripts/*.test.js` rather than naming them, so a module added there is covered without an
+  edit here or in the workflow. The gates read the PR body, so the workflow runs on the `edited`
+  pull_request type too, and each is skipped on a push run, which has no PR to read.
 - **`check-dependencies.yml`** - "PR Dependency Check". Reads `depends on
   astubbs/parallel-consumer#N` lines from the PR body and blocks the child until every parent has
   merged. Produces the **required** check `Check PR Dependencies`, so a stacked PR cannot merge out
   of order.
-- **`repo-hygiene.yml`** - cheap repo-wide static checks needing no JDK, no broker and no build.
-  **One job per concern**, named `<area>: <check>` to match the master ruleset's context
-  convention - a job renamed here silently stops satisfying that ruleset, so treat the names as an
-  API. `sigpipe` runs `bin/check-shell-sigpipe.sh`, which fails any `bin/*.sh` piping into
-  `grep -q` under `pipefail` - that construct can report failure *because* it matched, once the
-  producer still has more than a pipe buffer left to write when `grep` exits, so it passes every
-  small fixture and surfaces only in production. shellcheck does not detect it, and the full
-  mechanism is in the script's own header and in
-  [`solutions/workflow-issues/a-check-that-reports-success-without-having-run.md`](solutions/workflow-issues/a-check-that-reports-success-without-having-run.md).
-  `rename` runs `bin/test-rename-packages.sh`, the self-test for the
-  package-rename tool (`bin/rename-packages.sh`) - a tool run by hand once per branch, which is
-  exactly the shape that rots unnoticed between the day it is written and the day the whole rename
-  depends on it. `actions` runs `bin/check-action-versions.sh`, keeping every
-  GitHub Action pinned to one version across all workflows. Self-tests run first. **`shell: sigpipe`
-  and `workflows: action versions` are required status checks** - which is exactly why the job names
-  are an API. They exist because the failures they catch are invisible rather than loud, and they
-  gate precisely so those failures cannot be skimmed past. `tooling: package rename` is not in the
-  ruleset yet: a required context no run produces blocks every PR whose base predates it, so it can
-  only be added once the job is on master.
+- **`repo-hygiene.yml`** - cheap repo-wide static checks needing no broker, no Docker and no build.
+  **ONE job, `repo: hygiene`, which DISCOVERS rather than enumerates**: it runs
+  `bin/check-all.sh --with-tests --strict`, globbing `bin/check-*.sh` and `bin/test-*.sh`. It was one
+  job per concern until that shape cost more than it bought - a gate added to `bin/` ran NOWHERE until
+  somebody remembered to name it here, and nothing went red, because a check that is not running
+  looks exactly like a check that is passing. The job name is still an API: it is a required status
+  check, and renaming it silently stops satisfying the ruleset.
+
+  **`--strict` makes a CANNOT fail the lane.** By default `check-all.sh` reports a gate that exits 2
+  ("cannot run") in its own column and still exits 0, which is right on a laptop with no `gh`
+  credential and wrong on a hosted image, where a CANNOT is only ever a missing tool or a shallow
+  checkout. Before the flag, an image that stopped shipping PyYAML would have turned
+  `check-docs-data.sh` into a CANNOT the lane read as green. The job also names each such
+  dependency in a `Confirm ... is present` step, so the log says which one went missing.
+
+  **Three standalone jobs were folded in here on 2026-09-07** - `copyright.yml`'s `Copyright header
+  check`, and `maven.yml`'s `quarantine: audit` and `docs data: audit` - because the sweep's glob
+  was already running `check-copyright-headers.sh`, `check-quarantine-registry.sh`,
+  `check-quarantine-owners.sh` and `check-docs-data.sh` (each with its self-test) on every PR, so
+  the dedicated jobs were a second copy with a second checkout each. What each carried that the lane
+  did not is now explicit in the job: `COPYRIGHT_CHECK_REQUIRE_FORK_POINT=1` (the scanner's default
+  on a missing fork point is warn-and-skip, exit 0), and the PyYAML assertion. The shell sweep sees
+  no token, so `check-quarantine-owners.sh` verifies owner claims only where `gh` is authenticated -
+  `quarantine-lane.yml`, whose required `tests` check runs it with `github.token` on every PR push.
+  Copyright rules: [`docs/copyright.md`](copyright.md).
+
+  **A fourth, `PR Checklist` (all of `pr-checklist.yml`), followed the same day** - the PR-body
+  gates described above, now the last steps of the job. Not a duplicate: those gates need the PR
+  body and `pulls.listFiles`, so the job gained `pull-requests: read` (its first token use; the shell
+  sweep still gets no `GH_TOKEN`, so its `gh` calls behave as before) and the `edited` trigger, and
+  its concurrency group is keyed on the PR number with a SHA fallback so master pushes never cancel
+  each other. Three of the checklist's named self-test steps were dropped as duplicates of the
+  sweep's glob; the marker-index check stays as a named step because `bin/todo-index.sh --check` is
+  not a `check-*.sh` gate. The ruleset still names the four retired contexts until it is edited -
+  see [`docs/inflight/ci-fewer-jobs-ruleset-edits.md`](inflight/ci-fewer-jobs-ruleset-edits.md),
+  which also records why this job was the host rather than `Check PR Dependencies`.
+
+  What the lane covers, and why each one is not obvious:
+
+  - **`check-source-patterns.mjs`**, rule `sigpipe-into-grep-q`, fails any script piping into
+    `grep -q` under `pipefail`. That construct inverts its own answer - `grep -q` exits on match, the
+    writer takes EPIPE, and `pipefail` promotes it - so a MATCH reports failure. It shipped in
+    `check-review-posted.sh` and reported "no review posted" on four PRs whose reviews had posted.
+    Was `check-shell-sigpipe.sh` until it became a row in `bin/lib/source-patterns.mjs`.
+  - **`check-shell-hazards.sh`** fails coreutils flags that mean different things on GNU and BSD -
+    `stat -f` exits 1 on GNU while printing filesystem prose to stdout, `sed -i` takes its suffix
+    attached on one and as the next argument on the other. Same class as the above, and the migration
+    runs the other way: it is the candidate to be folded INTO `bin/lib/source-patterns.mjs`, whose
+    rule table is already the same design in a language without shell's traps
+    (`docs/inflight/ci-what-else-folds-into-the-rule-table.md`).
+  - **`test-rename-packages.sh`** self-tests the package-rename tool - run by hand once per branch,
+    exactly the shape that rots unnoticed between the day it is written and the day a whole rename
+    depends on it.
+  - **`check-action-versions.sh`** keeps every GitHub Action pinned to one version across workflows.
+  - **`check-inflight-tags.sh`** validates every `docs/inflight/` note's tags against the closed sets
+    in `bin/lib/inflight-tags.mjs` ([`docs/inflight/AGENTS.md`](inflight/AGENTS.md) owns their
+    meanings), failing the commit that mistyped a tag rather than leaving the next session to notice
+    the index could not place a note.
+  - **`check-test-log-config.sh`** pins the four library modules' `logback-test.xml` to the
+    `pc.log.level`-driven harness and fails any logger committed at debug/trace - otherwise silent:
+    the log floods, nothing goes red, and the volume alone has timed tests out.
+
+  **A JDK is set up even though nothing here builds**: `bin/test-check-infer.sh` FAILS rather than
+  skips when no JDK resolves under `CI`, so without it the lane would pass only because the runner
+  image happens to ship one.
+
+  **Adding a required check is ordered, and getting it wrong blocks every open PR.** A required
+  context that no run produces leaves every PR pending until it merges master. So removals go first
+  (they can never block anything) and additions wait until the job exists on master - which is why
+  `shell: sigpipe` and `workflows: action versions` were dropped from the ruleset in the same change
+  that deleted those jobs. **Neither name exists any more, and neither is required.** `repo: hygiene`,
+  the single lane that replaced them (and the rest of `repo-hygiene.yml`'s old per-concern jobs),
+  **is in the required list** as of the live check on 2026-09-07 -
+  `gh api repos/astubbs/parallel-consumer/rules/branches/master` enumerates every required context
+  by name. The four contexts retired into it that day - `Copyright header check`,
+  `quarantine: audit`, `docs data: audit`, `PR Checklist` - were removed from the ruleset in turn;
+  the 2026-09-07 vetting sweep confirmed none of them is still required.
+  [`docs/inflight/ci-fewer-jobs-ruleset-edits.md`](inflight/ci-fewer-jobs-ruleset-edits.md) records
+  that edit, closed. Confirm against the live ruleset rather than assuming this paragraph is current.
   - `cve-exclusions` runs `bin/check-cve-exclusions.sh`, which **expires temporary CVE
     exclusions**. Entries in the root pom's `excludeVulnerabilityIds` come in two kinds: *standing*
     (retiring them needs someone else to act, on no timetable we control) and *temporary* (the
@@ -93,6 +221,124 @@ document. This section is the detail behind it.
     skipped for fork PRs and dies early on a token expiry, so the list would go unwatched exactly
     when it matters most. **`deps: CVE exclusion expiry` is a new job name and is NOT yet a required
     status check** - adding it to the master ruleset is a separate, deliberate act.
+
+### The PR report comments share one module - `sticky-report-comment.js`
+
+Three steps post a comment on every PR: the **throughput report** and the **SpotBugs summary** in
+`maven.yml`, and the **quarantine lane report** in `quarantine-lane.yml`. They share
+`.github/scripts/sticky-report-comment.js`, which owns five behaviours that are not domain-specific:
+
+- find our own last comment by marker - **paginated**, and filtered to `user.type === 'Bot'`
+- read a machine-readable payload back out of it, so a run can render a **delta**
+- **update in place** normally, but post a **fresh comment when the status changed**
+- **retire the old comment before creating the new one**, then link it forward
+- stamp the head sha, a PR-context commit link, the run, and the time
+
+Every one of them was written for the throughput comment in astubbs/parallel-consumer#407 and every
+one of them had been WRONG in production. They live in a module rather than in three copies of the
+YAML because copying them is how the original defects reached two steps at once. The module's header
+carries the reasoning and the measurements behind each; `sticky-report-comment.test.js` pins each
+against the defect it replaced, and the `repo: hygiene` job runs it.
+
+**What a "status change" means is the caller's, and only that.** The throughput report's status is
+its verdict; the quarantine lane's is a sorted digest of every quarantined test's outcome, so a test
+going from failing to passing - which means its fix landed and the annotation plus the registry entry
+should be deleted - posts a new comment instead of silently editing one thirty scrolls up. Each
+producer writes its own payload: `pc-throughput-data` from `bin/check-throughput-regression.mjs`,
+`quarantine-lane-data` from `bin/quarantine-lane-report.sh`. Nothing enforces that a producer and its
+reader agree on the marker's name, so `grep -rn <marker-name>` is the list to change if one moves.
+
+**A body can also be a CORRECTION rather than a report** - `postWhenAbsent: false` posts nothing when
+we have not already spoken on that PR. The quarantine lane's emptied-lane body is the only user: on a
+PR whose earlier push demanded an annotation be deleted it is the retraction and must be posted, and
+on a PR that never carried a report it would be an announcement that nothing is quarantined, on every
+PR, forever. "Spoken" includes a comment of ours that an earlier run retired and then failed to
+replace - the retire-then-create order makes that the failure mode - which the next run completes
+(`action: recovered`) whether it is a correction or an ordinary report: a lane that emptied, refilled
+and reported again still links the retired comment forward. A correction also folds the comment it
+retires under its heading in a `<details>` block: that comment was wrong, not merely older, and a
+prefixed heading above a fully visible ACTION REQUIRED table still leads with the table. The post
+step logs `result.action`, so a `skipped` run says so in the job log.
+
+The SpotBugs step uses the module's lookup and stamp but keeps its own update-or-create: whether a
+clean-to-dirty SpotBugs transition deserves a new comment is a judgement nobody has made, and adding
+the stamp needs no such decision.
+
+### `CodeQL` is a required check that no workflow file produces
+
+**Every required status check in the master ruleset is produced by a workflow YAML in
+`.github/workflows/` - except one.** `CodeQL` is required and no workflow file produces it, because
+the scan is GitHub's **code-scanning default setup** - configured in repository settings, stored
+outside the tree, and therefore invisible to every check-by-name convention the rest of this document
+relies on. (Grepping the directory for `CodeQL` does now hit something: the note in its `README.md`,
+which exists to catch exactly that search.) Two API calls are the only way to see what it is doing:
+
+```bash
+gh api repos/astubbs/parallel-consumer/code-scanning/default-setup
+gh api "repos/astubbs/parallel-consumer/code-scanning/analyses?per_page=5"
+```
+
+It was enabled on 2026-07-24 over `actions`, `java-kotlin` and `python`, on the `default` query suite
+and the `remote` threat model, weekly plus every push and PR. The analyses list is the half worth
+reading: it shows one analysis **per language per PR head**, so a green `CodeQL` is an aggregate of
+three, and it runs `build-mode: none` - no Maven build, so the scan costs nothing in `maven.yml`'s
+lane and cannot be broken by a build failure there.
+
+**Do not add an advanced CodeQL workflow to bring this back into the tree.** The two setups are
+mutually exclusive: GitHub's own switch procedure is to disable default setup *first*, so a workflow
+file added alongside it does not become a second opinion. Trading down is the real cost - a
+hand-written matrix has to re-declare `actions` and `python`, which default setup covers for free,
+and then be maintained. astubbs#1 was exactly that proposal, opened in 2021 against
+`github/codeql-action@v1`; it was overtaken by default setup and closed by becoming this section.
+
+### Which checks are required, and why several deliberately are not
+
+**The required list is repository settings, not tree state**, so no PR can change it and nothing goes
+red when it drifts. Read it rather than trusting any list written down here:
+
+```bash
+gh api repos/astubbs/parallel-consumer/rulesets --jq '.[] | "\(.id) \(.name)"'
+gh api repos/astubbs/parallel-consumer/rulesets/<id> \
+  --jq '.rules[] | select(.type=="required_status_checks") | .parameters.required_status_checks[].context'
+```
+
+**A required context that no run produces leaves every PR pending until it merges master**, so a new
+check is only promoted once the job that emits it is already on master. The same ordering governs a
+renamed job: the ruleset keeps the old name, which then blocks nothing visibly and passes never. That
+is how a bare `spotbugs` context outlived the job that became `static: spotbugs` and sat required with
+no producer until 2026-08-26. That job name has since gone the same way: `static: infer` and
+`static: spotbugs` are steps of `static: analysis` now, and both contexts are on the removal list in
+the note below. **A skip does not satisfy a required check either** - it waits - so a
+job that can legitimately have nothing in scope should report success rather than skip before anyone
+requires it. **Removals are the other half of the same ordering**: a job deleted from the tree leaves
+its context in the ruleset, required and never produced, so every PR pends until the ruleset drops
+it - the edit belongs to the merge of the PR that deletes the job, not before (the job still runs on
+every other PR) and not after (nothing merges). The live instance of this is
+[`docs/inflight/ci-fewer-jobs-ruleset-edits.md`](inflight/ci-fewer-jobs-ruleset-edits.md).
+
+**These are deliberately NOT required, and each would break something if promoted:**
+
+| Check | Why not |
+|---|---|
+| `Mutation Tests (PIT, PR-scoped)` | **Requiring it would be vacuous, and there is now a second, independent reason it must stay out.** *Vacuous:* both steps of the job carry `continue-on-error: true`, so a PIT verdict cannot fail the check whatever the ruleset says. The property worth gating is that the lane could not measure anything, which `bin/ci-mutation-test.sh` signals through its own exit codes rather than by finding survivors; gating that means removing `continue-on-error` first, which is a code change, not a ruleset edit. *Runtime:* PIT is bimodal - about 11 seconds when nothing in scope changed, up to ~20 minutes when it mutates - and a required check blocks the merge until the job it belongs to finishes. A lane whose outcome is deliberately advisory must not gate with its runtime either, which is why it is its own job again rather than steps of `scan: repo` (see ["A required check must not wait on a non-gating lane"](#a-required-check-must-not-wait-on-a-non-gating-lane)) |
+| `deps: whole-tree CVE scan` | **Deliberately not required since 2026-09-09.** A finding must show as a red check without blocking a merge nothing in the PR can fix; the fix is an `excludeVulnerabilityIds` entry with a retirement condition or a dependency change, on its own PR. It came out of `scan: repo` for that reason: a job emits one check, and a step under `continue-on-error` reports green, which hides the finding rather than surfacing it. The scheduled lane in `dependency-audit.yml` still fails on a finding |
+| `Performance (optional)` | The self-hosted lane is dispatch-only, so this context is never produced on a PR. Requiring it would block every PR permanently |
+| `compat: kafka 4.x - Unit Tests`, `compat: kafka 4.x - Integration Tests (heavy)`, `compat: kafka 4.x - Integration Tests` | The 3.9 unit and integration lanes again, through the same scripts, with `-Dkafka.version=4.4.0` and a Kafka 4 broker. `continue-on-error: true` while they build a record - switched back on by astubbs#539 after being off since the 4.x build stopped compiling, and split from one unsharded job into these three so they finish with the 3.9 lanes. Promote them once they have run green on enough PRs to trust: add the three names to the master ruleset and delete `continue-on-error`. Requiring them before that would block merges on lanes nobody has seen pass |
+| `compat: built on 3.9, run on kafka 4.x - Unit Tests`, `compat: built on 3.9, run on kafka 4.x - Integration Tests` | **The configuration a Kafka 4 user is actually in**: the published jar is compiled once, against the pom's default Kafka, and they run it with a newer `kafka-clients`. `bin/ci-built-against-default-run-on-kafka.sh` builds with no override, then invokes the surefire or failsafe *goals* directly with `-Dkafka.version=4.4.0`, so nothing is recompiled and only the test classpath moves. The three lanes above recompile, so they prove "compiled against 4.x, run on 4.x" and would have passed over the moved classes that broke 0.6.0.0 on 4.4.0 (astubbs#539). The script fails if any test report lacks the 4.x client jar on its classpath, and names any test whose recorded failure is a linkage error such as `NoSuchMethodError`. Same `continue-on-error` and the same promotion step as the row above |
+| `full build (master)` | Push-only; never produced on a PR |
+| `Analyze (actions)`, `Analyze (java-kotlin)`, `Analyze (python)` | The `CodeQL` aggregate above is already required and covers all three |
+
+This table is the durable half of a note that has been retired: the three ruleset edits it tracked -
+adding `Chaos Pain Suite` once it reached master, adding `static: infer` (since folded into
+`static: analysis`), and removing the orphaned `spotbugs` - were made on 2026-08-26. The reasoning survives it, because the failure it prevents is
+someone re-proposing one of the rows above and re-deriving why it does not work.
+
+**`Chaos Pain Suite` was promoted without waiting for a bake-in period**, deliberately and against
+the advice recorded at the time: it had been red for much of 2026-08-25 on a timing bound, and the
+detector responsible was demoted to non-gating only the day after. The owner's call was that a red
+chaos check is a real finding and will be fixed as one. Read a red there as a bug to investigate, not
+as the gate misbehaving.
+
 ### The three `claude*` workflows, and which is which
 
 Their filenames do not distinguish them well - `claude-code-review.yml` is the one file that does
@@ -108,7 +354,9 @@ Their filenames do not distinguish them well - `claude-code-review.yml` is the o
   invokes no Claude and costs nothing, and asserts exactly one thing - stated once, under
   ["The gate asks..."](#the-gate-asks-has-this-pr-been-reviewed-not-was-every-commit-reviewed)
   below, and deliberately not repeated here. It produces the required check `claude-review`, so
-  the job name is an API here as it is in `repo-hygiene.yml`.
+  the job name is an API here as it is in `repo-hygiene.yml`. The gate's human half,
+  `review: human LGTM`, is a separate file, `human-lgtm.yml` - see
+  ["The second required check"](#the-second-required-check-review-human-lgtm).
 - **`claude-code-review-dispatch.yml`** - the **dispatched reviewer**, `workflow_dispatch` only.
   It carries the packaged review procedure, the tool allowlist and the review instructions, and
   takes an optional `focus` steer. It cannot open inline review comments. See "The automated
@@ -122,22 +370,219 @@ Their filenames do not distinguish them well - `claude-code-review.yml` is the o
   satisfies it, so answering a `@claude` question on a PR turns `claude-review` green. See "What
   the gate proves" below.
 - **`chaos-pain.yml`** - on-demand seeded chaos hunts (`workflow_dispatch`, inputs `seed`/`reps`).
-  See [`docs/testing.md`](testing.md).
+  See [`docs/testing.md`](testing.md). It declares no `concurrency` and queues on a runner like any
+  other job - see ["The box decides its own concurrency"](#the-box-decides-its-own-concurrency).
+
+### Chaos does not need the self-hosted box
+
+**Measured head-to-head on the same commit (`d8beb162f`, 2026-08-26): hosted `ubuntu-latest`
+13m59s, self-hosted `highcpu` 12m16s, both green.** The Chaos Pain Suite ran on the box on the
+premise that it needed many real cores to provoke anything; 14% of wall-clock does not buy a shared
+physical machine, and the sharing is what produced every scheduling problem the `highcpu` lane has
+had. A hosted runner gives each job **its own VM**, so co-residency cannot occur there at all.
+
+`bin/chaos-test.sh` needed no change to move, which is the tell that the premise was never
+load-bearing: it passes no `forkCount` and no `-Dparallel-tests`, so the suite was never configured
+to exploit the cores it was placed there for.
+
+It now runs in `maven.yml` - as four shard jobs since 2026-09-03, see
+["Chaos runs as four shards"](#chaos-runs-as-four-shards) - and it is **gating** - a chaos RED is a
+real finding. Do not re-add it to the self-hosted lane: chaos would then run twice per PR, and the
+second copy is the one that has to be scheduled against a finite box. On-demand seeded hunts stay in
+`chaos-pain.yml`.
+
+**Caveat carried forward, deliberately:** the move was settled on one head-to-head run, and the
+hosted job's per-scenario test counts were not read (the job-log endpoint returned empty). Duration
+rules out a zero-scenario run - that is build-only, ~2 minutes - but the standing rule still applies:
+read the job's own `Chaos suite timing` summary and its zero-tests-selected warning before trusting a
+green.
+
+### Chaos runs as four shards
+
+**Since 2026-09-03 (astubbs#421) the Chaos Pain Suite is four matrix jobs, `Chaos Pain Suite 1/4`
+to `4/4`, each a VM running two scenario classes.** The suite had not got slower; it had got bigger -
+eight `@Tag("chaos")` classes run serially in one JVM put the job at 15-20 minutes, the wall-clock
+floor for feedback on every PR. Measured on three dispatched runs of that shape the scenarios summed
+to 17-20 minutes with ~1 minute of build and broker start; three runs of the four-shard shape came
+in at 370-423s critical path, every class reporting exactly once with its seed, for about 15% more
+runner-minutes (the per-VM overhead, paid four times).
+
+**The ceiling is the longest scenario, not the total divided by the shard count**, so the shards are
+packed longest-first from measured per-class medians - the numbers are in the matrix comment beside
+the entries. Any one class can run about twice its median on a given run and which one varies, so
+the longest shard moves around; the packing keeps the *average* bin balanced and a doubled 180s class
+inside a two-class shard is the remaining floor. Eight one-class shards would not lower it.
+
+**How a shard selects its classes, and the guard that makes it safe.** `bin/chaos-test.sh` stays the
+single entry point for the gate and for `chaos-pain.yml`; a shard's `scenarios:` matrix value reaches
+it as `CHAOS_SCENARIOS` (env, never spliced into the script) and becomes `-Dit.test` plus
+`-Dfailsafe.failIfNoSpecifiedTests=false` - the latter because `-am` builds the parent first and it
+matches nothing. Turning that flag off is exactly what makes a shard able to run fewer scenarios
+than it was assigned and still exit 0, which is the mutation lane's old "nothing to mutate,
+skipping" shape. So the script's own summary compares the classes that produced a report against
+the ones requested and turns a green exit red naming the missing scenario; a real Maven failure is
+never relabelled. With `CHAOS_SCENARIOS` unset - `chaos-pain.yml`, a local replay - nothing changes.
+
+**The matrix is static, and `bin/check-chaos-shards.mjs` keeps it honest.** A static list is
+greppable and reviewable; its cost is drift as scenarios are added, renamed or retagged. The gate
+fails when the chaos-tagged classes under `chaostests/` are not partitioned exactly once across the
+`suite: chaos` entries, naming what is unassigned, duplicated, unknown or empty. **Adding a scenario**
+therefore means adding it to whichever shard keeps the bins balanced by *its* measured duration, and
+the gate tells you if you forgot. `@Quarantined` is deliberately not the gate's business: a
+quarantined class still belongs to a shard on paper, `bin/chaos-test.sh` excludes it at run time,
+and the missing-report guard is what notices.
+
+**Reading a red shard.** Each shard uploads its own artifact, `chaos-suite-reports-<run>-shard<N>`,
+and prints its own `Chaos suite timing` summary with each class's seed and replay command, so a red
+shard is reproducible on its own. The replay command reproduces the schedule, not the sharding - a
+seed that fires on the gate can be replayed under the one-JVM local recipe in `docs/testing.md`.
+
+**Two things that did not survive measurement.** `-DforkCount=2` inside one VM, the integration
+lane's pattern, halved the wall-clock but its first sample went red on `ChaosChurnStormIT`'s
+`INSTANCE_STALL` probe; seeded control arms then showed the failure belongs to the seed (it
+reproduced under one fork on a different probe) and not to forking - but forking adds CPU contention
+exactly where the 857 ledger says those detectors are load-sensitive, and failsafe lacks the
+per-fork log-silo wiring surefire has. Sharding gives every shard the gate's own configuration on its
+own VM, so it inherits the existing per-class rate without adding to it. And the required-check name:
+master's ruleset required `Chaos Pain Suite` by that exact name, so landing the split means replacing
+it with the four shard names in the same step - a required check that no job reports blocks every
+PR. `gh api repos/astubbs/parallel-consumer/rules/branches/master` lists what is required today.
+
+### The Integration Tests lane runs as two shards
+
+**Since astubbs#442 the `Integration Tests` lane is two jobs: `Integration Tests (heavy)` runs
+exactly the classes named in `HEAVY_CLASSES` in `bin/ci-integration-test.sh`, and `Integration
+Tests` runs everything else, by subtraction.** Both are required checks on `master`; the catch-all
+kept the original name because the ruleset required that context first, and `(heavy)` was added
+alongside it - adding a job never adds a requirement, so a shard nobody required would gate nothing.
+`gh api repos/astubbs/parallel-consumer/rules/branches/master` lists what is required today.
+
+**The shape is one named set plus a catch-all, NOT the chaos suite's four balanced bins, and the
+difference is the point.** A balanced N-way split has to be re-sized as the suite changes, and its
+failure mode is silent: a new class belongs to no bin, stops running, and nothing goes red. Here a
+new test runs in the catch-all by default, and the only way to lose one is to name it in
+`HEAVY_CLASSES` and then delete it - which fails the heavy shard loudly while the catch-all keeps
+running the test. The script header owns the sizing guide and how the seven-class set was derived;
+the measurements, and why the shard COUNT mattered less than splitting one class first, are in
+[`solutions/performance-issues/shard-count-buys-nothing-while-one-class-sets-the-floor-2026-09-07.md`](solutions/performance-issues/shard-count-buys-nothing-while-one-class-sets-the-floor-2026-09-07.md).
+
+**The guards, and what each one caught.** Every one was added because a real run passed while
+doing the wrong thing:
+
+- **Completeness is asserted from bytecode.** `bin/check-integration-shard-coverage.mjs` reads
+  `target/test-classes` through `javap` and demands a failsafe report for every test class whose
+  ancestry reaches an integration package, minus the excluded groups - so an inherited test, a
+  `@Nested` class, a meta-annotated `@Quarantined`, or a class moved out of the package are all
+  seen as `javac` saw them. A `javap` that cannot run exits 2, never a pass over an empty index.
+  Why it reads bytecode rather than `.java` text:
+  [`solutions/best-practices/a-guard-that-greps-java-must-read-what-javac-decided.md`](solutions/best-practices/a-guard-that-greps-java-must-read-what-javac-decided.md).
+- **Every report must come from an `integrationTest` package.** `-Dit.test=!Class` REPLACES
+  failsafe's `<includes>`, and both test source roots compile into one `target/test-classes`, so the
+  first catch-all ran the entire unit suite under failsafe - and passed, because running MORE tests
+  than you meant to fails nothing. The pom now carries a `<excludes>` for the shard, and this guard
+  is what would notice the next such leak.
+- **Every class named in `HEAVY_CLASSES` must produce a report in the heavy shard.** A rename or a
+  deletion turns the LIST wrong, not the suite: the heavy shard fails naming the class while the
+  catch-all, defined by subtraction, keeps running whatever the class became.
+- **No class may appear in two lists**, or it runs and is paid for twice while both shards pass.
+- **Drift is a number.** `bin/check-integration-shard-balance.mjs` recomputes the best two-way
+  partition from recorded per-class times and reports how much wall the shipped one leaves on the
+  table; it also names a listed class with no recorded history, which is what a rename looks like
+  before the build catches it. Advisory by default - this lane's wall-clock noise is too wide to
+  block a merge on - with `--fail-over <seconds>` for a caller that wants it blocking. Its Codecov
+  read is opt-in behind `SHARD_BALANCE_NETWORK`, which only the `Repo Hygiene` job sets, because a
+  `check-*` script is granted to the review agent by name and `bin/AGENTS.md` forbids that prefix a
+  network read; the variable is deliberately not `CI`, since that agent runs inside Actions.
+
+**Reading a red shard.** A red `Integration Tests (heavy)` whose log says a listed class produced
+no report is a LIST defect - a rename or deletion - not a test failure; fix `HEAVY_CLASSES`. A test
+failure names its class in the Maven summary as before; the two integration flakes the lane
+surfaced are in [`inflight/test-untracked-ci-flakes.md`](inflight/test-untracked-ci-flakes.md)
+with control arms rather than retried into green, and the lane deliberately passes no retry. Both
+shards pass `forkCount=4`, which is a measured ceiling, not a floor - the script header says why.
+
+**Four shards was built, measured faster, and not taken** - a cost trade recorded in
+[`inflight/ci-four-shard-integration-gate.md`](inflight/ci-four-shard-integration-gate.md) with
+what would change the answer.
+
+### The box decides its own concurrency
+
+**No workflow caps how many jobs run on the highcpu box. How many run at once is the box's own
+decision, made by how many runner processes it runs** - six today. Nothing in this repository asserts
+a limit, and nothing should: a workflow file cannot know the machine's capacity, and the moment it
+claims to, the claim rots silently the next time a runner is added or removed. The lever is on the
+box, and it needs no change here.
+
+**Nothing on the box is triggered by a pull request any more** - all three workflows that target
+`highcpu` are `workflow_dispatch` only - so the scheduling question is now much smaller than it was.
+What cancellation remains is the ordinary kind: a group keyed per-suite and per-ref supersedes an
+older run of the same suite on the same ref. It is keyed per-suite rather than workflow-wide to avoid
+a head-of-line stall, because one workflow-wide group makes a new run wait out the slowest-dying
+maven JVM of the old one before anything starts.
+
+#### Why a `concurrency` group is not a mutex
+
+Worth stating because the repository tried it and the failure was expensive. Between 2026-08-25 and
+2026-08-26 every job that could occupy the box - both per-PR suites, on-demand chaos, and the full
+mutation sweep - shared one repo-wide `highcpu-box-exclusive` group with `cancel-in-progress: false`,
+intended as a box mutex.
+
+**A concurrency group deduplicates; it does not queue.** GitHub keeps one run in progress and **at
+most one pending** per group, and DISCARDS anything that arrives behind that. With several branches
+active, each new push therefore evicted whichever run was already waiting. Measured over the 50
+minutes after it landed (2026-08-26, 01:03Z-01:53Z, 16 runs across 9 branches): **26 of 32 jobs never
+executed a single step** - chaos 12 of 16 evicted while pending, Performance 14 of 16 - while five of
+the six runners sat idle. A tripwire that runs on a quarter of pushes, chosen by whoever pushed last,
+is worth less than one that occasionally shares a box.
+
+The co-residency reds that motivated the mutex were `~154s lagStagnation` against a 150s bound - the
+bound meeting the load rather than a defect - and that detector was demoted to non-gating in the same
+pull request (`ProgressProbe.recordLagStagnation` now calls `observe` rather than recording a
+violation). The problem was fixed in the instrument, where it belonged; see
+[`a-timing-bound-used-as-a-correctness-gate-manufactures-its-own-evidence.md`](solutions/best-practices/a-timing-bound-used-as-a-correctness-gate-manufactures-its-own-evidence.md).
+
+**So: never reach for a `concurrency` group to protect a shared physical resource.** Express capacity
+where capacity lives - the number of runners serving the label.
+
+#### Reading a cancelled or absent chaos check
+
+**A CANCELLED check is rendered as a FAILING one.** `gh pr checks` prints `conclusion=cancelled` as
+`fail`, so a red `Performance (optional)` or `Chaos Pain Suite n/4` shard may mean *it never ran* rather than
+that something regressed - check `conclusion` before believing it. A cancelled chaos check means
+**not measured**: neither a pass nor a failure.
+
+The chaos job writes a `Chaos measurement provenance` block into its job summary naming the commit it
+measured. If that commit is not the PR's head, the current code has not been through the suite -
+normally because a newer push superseded the run, in which case that push has a run of its own.
+Re-run on demand with `gh workflow run chaos-pain.yml -R astubbs/parallel-consumer`.
+
+Whether six concurrent chaos suites is in fact too many for the box is now an open question about
+runner count rather than about this workflow:
+[`docs/inflight/ci-highcpu-box-concurrency-is-runner-count.md`](inflight/ci-highcpu-box-concurrency-is-runner-count.md).
 - **`cancel-closed-pr-runs.yml`** - cancels a PR's in-flight runs when it closes, so a withdrawn PR
   stops occupying runners. Housekeeping only; gates nothing.
 - **`dependency-audit.yml`** - "Dependency Audit", job `deps: whole-tree CVE scan`. Named against
-  `deps: vulnerabilities` (`maven.yml`), which reviews only the dependencies a PR *changes*; this one
-  scans the whole resolved tree. The **only** place `ossindex-maven-plugin` is switched on
-  (`-Dossindex.skip=false`); it binds to `validate`, so enabling it globally would mean six-plus
-  scans per PR from one account. Runs on every in-repo PR, on dispatch, and **weekly on a schedule**
-  - the schedule catches what no PR can, an unchanged tree acquiring a new advisory. (The one
-  deliberate exception to "there is no scheduled build" below; it re-runs no suite the gate already
-  covers.) Skipped for fork PRs, which receive no secrets and would 401 forever.
-  - **Findings fail it.** astubbs/parallel-consumer#281 retired the standing backlog into
-    `excludeVulnerabilityIds` entries in the root pom, each carrying a stated retirement condition,
-    so a finding that reaches the gate is by construction an advisory nobody has looked at.
-    PR-time rather than the schedule alone because a solo maintainer will not read a scheduled
-    alert - the PR gate is the only channel with reliable attention.
+  `deps: vulnerabilities` (a step of `maven.yml`'s `scan: repo`), which reviews only the dependencies a PR *changes*; this one
+  scans the whole resolved tree. `ossindex-maven-plugin` binds to `validate`, so enabling it
+  globally would mean six-plus scans per PR from one account: it is switched on
+  (`-Dossindex.skip=false`) in **exactly two places, whose triggers cannot both fire for one
+  event** - this workflow on **dispatch and weekly on a schedule**, and the identically-named
+  `deps: whole-tree CVE scan` **job** of `maven.yml` on every PR (its own, non-required check). Everything below
+  is true of both; they are the same steps in two files, and changing one means changing the other.
+  The schedule catches what no PR can, an unchanged tree acquiring a new advisory. (The one
+  deliberate exception to "there is almost no scheduled build" below; it re-runs no suite the gate
+  already covers.) The PR half skips for fork and Dependabot PRs, which receive no Actions secrets
+  and would 401 forever.
+  - **Findings fail it - and on a PR, that red does not block the merge.**
+    astubbs/parallel-consumer#281 retired the standing backlog into `excludeVulnerabilityIds`
+    entries in the root pom, each carrying a stated retirement condition, so a finding that reaches
+    either lane is by construction an advisory nobody has looked at, and both lanes go red on one.
+    Since 2026-09-09 (owner decision) the PR job's check is **not in the master ruleset**: a new
+    advisory against an unchanged dependency had turned every open PR red at once on a required
+    context, and a check that blocks a merge nothing in the PR can fix protects nothing. The red
+    stays in the PR's checks list where the maintainer sees it; the scheduled lane is unchanged.
+    The reasoning this overrides - that the PR gate is the only channel a solo maintainer reliably
+    reads - is kept in `bin/check-ossindex-audit.sh`'s header and named in the job's comment.
   - **Two different reds, and they stay distinguishable.** Exit 1: the scan could not be proven to
     have run, so the *check* is broken and nothing was learned about the tree. Exit 2: the scan ran
     and found something, so the *tree* needs triage. Separate headings in the job summary. When both
@@ -167,6 +612,21 @@ gh workflow run claude-code-review-dispatch.yml -R astubbs/parallel-consumer --r
   -f focus="the guard's failure paths, not the docs"
 ```
 
+**The dispatch route can finish successfully and post nothing, and has done so twice** - runs
+`31774560811` on 2026-08-14 and `34066111691` on 2026-09-06. Each concluded `success`, each passed
+the workflow's own refuse-to-report-success guard, and neither left a comment.
+[`docs/solutions/workflow-issues/the-two-review-routes-measured-2026-08-17.md`](solutions/workflow-issues/the-two-review-routes-measured-2026-08-17.md)
+**owns that evidence**; what binds here is the consequence. **After dispatching, check that a comment
+actually arrived and names the head you dispatched against** - a green `claude-review` is not that
+evidence, because it is satisfied by any finished reviewer comment whenever it was posted.
+
+**When you want findings that mechanically block the merge, comment `@claude review this` instead.**
+It posts a sticky comment seconds into the run and rewrites it into the finished review, so a run
+that produced nothing is visible rather than silent - and it is the only route that can open inline
+review threads, because the action installs that tool only for an entity event and
+`workflow_dispatch` is not one. The trade is that a mention passes your text through as the entire
+prompt, so it takes no `-f focus` steer.
+
 It used to fire on every `pull_request` event, which spent a full review on every push,
 overwhelmingly on branches that were not ready for one. That coupled "get CI feedback" to "spend a
 review" tightly enough that people batched pushes to avoid it. The two are now split:
@@ -175,6 +635,12 @@ review" tightly enough that people batched pushes to avoid it. The two are now s
 |---|---|---|---|
 | **Gate** (`claude-code-review.yml`) | every PR push | none - no Claude, no JDK, no build | the required check `claude-review` |
 | **Reviewer** (`claude-code-review-dispatch.yml`) | when dispatched | a full review | the review itself |
+
+**The second reviewer, Codex, is on request too - comment `@codex review` on the PR.** It reviewed
+every push automatically until 2026-08-19, and that setting lives in the Codex account settings
+rather than in this repo, so nothing here changes when it is toggled. Turning it off is why the
+review gate's coverage gap is now accepted rather than covered - see
+["The gate asks..."](#the-gate-asks-has-this-pr-been-reviewed-not-was-every-commit-reviewed).
 
 **`--ref master` is required, not cosmetic.** It is what lets the reviewer review a PR that edits
 the reviewer - see "Editing the reviewer" below. Dispatching from the PR's own branch reintroduces
@@ -223,6 +689,7 @@ new branch 'ci/ossindex-audit-job'` inside "Run Claude Code". So a `bin/` script
 PR's. What does **not** come from the PR is the workflow file, and therefore the allowlist - see
 "Editing the reviewer". Both routes grant `git rev-parse` so a reviewer can settle which tree it is
 standing in by looking, rather than inferring it from the workflow and getting it backwards.
+<!-- file-refs: N/A - a path inside claude-code-action, not this repo -->
 
 **On a fork PR this route answers but does not run anything** - and "answers" needs one
 qualification. Granting `./mvnw` and the `bin/` scripts against a fork's checkout would put
@@ -355,7 +822,8 @@ turn the gate green" below.)
 ### The gate asks "has this PR been reviewed?", not "was every commit reviewed?"
 
 <!-- CANONICAL: the gate contract. Nowhere else states what satisfies the gate - everything else
-     links here. If you change this paragraph, run bin/check-review-gate-contract.sh. -->
+     links here. Before you change this paragraph, find the mentions that link to it:
+     grep -rn "claude-review" . --exclude-dir=.git --exclude-dir=target -->
 
 **Any finished `claude[bot]` review on the PR satisfies it**, whenever it was posted. A review of
 the first commit therefore vouches for the twentieth, and that is a deliberate reversal of the
@@ -369,8 +837,8 @@ mention now links here instead of paraphrasing.
 It is a real trade, so it is worth knowing why it was made rather than discovering the cost by
 surprise. Strict is the stronger guarantee - a review of commit N genuinely does not vouch for
 commit N+1 - and it was abandoned not because it was wrong but because of **what enforcing it
-cost**, and because the per-commit coverage it protected already arrives from elsewhere: a
-separate auto-reviewer reads every push. What freshness cost was the **timestamp machinery**: a
+cost**, and because the per-commit coverage it protected arrived from elsewhere at the time: a
+separate auto-reviewer read every push. What freshness cost was the **timestamp machinery**: a
 contested comparison between the contributor-controlled committer date and the server-side
 check-suite time, same-second ties, an endpoint with undocumented ordering, and the reviewed-SHA
 plumbing crossing job boundaries. All of that is gone.
@@ -383,11 +851,20 @@ never have paid it off; retiring it needs the reviewer to raise a check run on t
 The distinction matters to anyone weighing a return to strictness: restoring it buys back the
 guarantee at the price of the timestamp machinery alone, not of a new privilege escalation.
 
-**The assumption that makes this safe is that the auto-review keeps happening.** If it ever stops,
-per-commit coverage stops coming from anywhere and nothing announces it - the gate keeps passing,
-because "a review exists on this PR" is still true. That trigger, and the archived strict
-implementation, are recorded in
-[`docs/inflight/parked-strict-review-gate-freshness.md`](inflight/parked-strict-review-gate-freshness.md).
+**The assumption that made leniency safe - that the auto-review keeps happening - expired on
+2026-08-19, and the answer is to accept the gap rather than close it.** That auto-review was
+switched off because a full review of every push spends more than the coverage is worth; it is now
+on request only, like the dispatched reviewer above. So a PR reviewed at commit 1 can merge at
+commit 20 with commits 2-20 read by nobody, and every check stays green.
+
+**Do not answer that by making a push invalidate the Claude review.** That moves the per-push spend
+onto the more expensive reviewer, which is the cost both splits were made to remove - the freshness
+rule was parked and the reviewer was taken off `pull_request` for the same reason. The condition
+that reopens the decision is the price of a review falling by roughly two orders of magnitude, not
+the rediscovery that the gap exists. Ask for a review when a PR is ready, and ask again after a
+push that changes what a reviewer already looked at; that judgement is deliberately a person's, not
+a gate's. The reasoning and the archived strict implementation are in
+[`docs/inflight/ci-strict-review-gate-freshness.md`](inflight/ci-strict-review-gate-freshness.md).
 Read it before re-proposing strictness; it is a considered trade, not an oversight.
 
 **There is deliberately no skip word, label or "trivial change" escape**, because any such escape
@@ -469,7 +946,8 @@ reading a green tick as a review:
 The remedy for 2 is one change, recorded in
 [`docs/inflight/ci-review-agent.md`](inflight/ci-review-agent.md): have the reviewer raise a check
 run on the exact SHA it reviewed, and gate on that rather than on comment metadata. That would
-also retire the `refresh-gate` jobs and the last `actions: write` in the review system.
+also retire the `refresh-gate` jobs and their `actions: write`. (`human-lgtm-reask.yml` holds the same
+scope for the human half, under the same no-checkout rule, and would not be retired by it.)
 
 It is a guard against the action failing quietly, not against somebody who wants to get around
 it. **Do not disable it to get a green check.**
@@ -549,6 +1027,166 @@ For anything outside those two prefixes - the `ci-*-test.sh` wrappers, `./mvnw`,
   astubbs/parallel-consumer#279, all four granted in that same PR, and its reviewer could run none of
   them - which is exactly why the two `bin/` families became patterns instead.
 
+
+### The second required check: `review: human LGTM`
+
+A separate job, and a separate required check, asserting one thing: the repository owner has left a
+review whose body contains `lgtm` - any case, anywhere in the body, on any commit. `bin/check-human-lgtm.sh`
+owns the rule and states it in full.
+
+It is a **memory aid, not a security control.** The owner is both the subject of the assertion and the
+person who wants the merge, so it stops nobody who wants not to be stopped. What it buys is that
+"have I read this one myself yet?" becomes a red check instead of something to remember across a
+dozen open PRs.
+
+**Every PR, with no bot exemption** - unlike the automated half, which skips bot-raised PRs. The two
+assert different things: a Dependabot PR does not need an *automated review*, but it is still a change
+going in, and the requirement is that the owner reviews everything himself. Having no guard also means
+there is no job to skip, and a skipped job would otherwise satisfy the required check having asserted
+nothing.
+
+It is deliberately a second job rather than a second step in `claude-review`, so the checks list says
+*which* half is missing without opening anything - and so `claude-review`, a required check matched by
+name in the master ruleset, did not have to be renamed. It is **not head-sensitive**, matching the
+automated half: an LGTM on any commit counts for the whole PR, permanently.
+
+**A review re-runs it, so nobody re-runs it by hand.** The check itself runs on `pull_request` only,
+in its own workflow, `human-lgtm.yml` - so on the normal flow it is evaluated at the last push,
+*before* the owner reviews, and starts red. `human-lgtm-reask.yml` triggers on `pull_request_review`
+(submitted, edited, dismissed), finds the newest `pull_request` run of the gate that names the PR at
+its head, waits for it if it is still running, and re-runs it through the Actions API. The re-run
+reads every review afresh and reports into the **same check suite**, so the PR only ever carries one
+`review: human LGTM` verdict. This changes **when** the rule is asked, never **what** satisfies it:
+
+- An LGTM **edited out** of a review turns the check red on the re-run.
+- A **dismissal** re-runs it but leaves it green if the dismissed review's body says lgtm - the rule
+  ignores review state on purpose (`bin/check-human-lgtm.sh`'s header says why), and the self-test
+  pins both cases.
+- The re-ask job holds `actions: write`, so it **checks nothing out** and runs only `gh api` and
+  `jq`. On a **fork PR** the review event's token is read-only and the job refuses a fork head
+  anyway, so its own check goes red and the gate keeps its push-time verdict - fail closed, the same
+  as before the job existed.
+- When it cannot re-run (no gate run for the head, a run that never finishes, GitHub refusing), its
+  own check, `human LGTM: re-ask on review`, goes red and says why. It is not a required check.
+- **Refuted, do not retry: a second run of the gate on `pull_request_review`.** The first revision
+  of astubbs/parallel-consumer#558 did that, on the documented claim that required checks read only
+  the newest check suite per workflow. Observed on 2026-12-19: the review produced a passing check in
+  a new `pull_request_review` suite, the `pull_request` suite's failing one stayed listed beside it,
+  and the PR stayed `BLOCKED` until the old run was re-run. A suite per event, a verdict per suite.
+- **Why not a trigger on `claude-code-review.yml`**: a review event would re-run `claude-review` too,
+  whose bot exemption skips it when `claude[bot]` submits a review - and a skipped job reports success
+  to a required check. The gate also lives in its own file so that re-running a whole run re-runs
+  only this check. `human-lgtm.yml`'s header carries the reasoning, and why the job has no `if:` and
+  no `concurrency` group.
+
+Moving the job between workflow files owed **no ruleset edit**: the ruleset matches the context name
+and the GitHub Actions app, not the file.
+
+## Codecov
+
+Two different Codecov products run here, from the same workflow, and confusing them is the first
+mistake to avoid.
+
+**Coverage** is jacoco XML. **Test Analytics** is the JUnit XML surefire and failsafe already write;
+it gives per-test outcome and wall-clock per commit, and is what `bin/inflight.mjs codecov` reads.
+They upload separately, are configured separately, and a failure in one says nothing about the other.
+
+`CODECOV_TOKEN` is a repository secret. `7894373cc` added it and documented it in `AGENTS.md`; the
+restructuring lost that, and this section is where it now lives.
+
+### Two lanes upload coverage, and they are NOT symmetric
+
+| Lane | Runs on | Uploads |
+|---|---|---|
+| `build` | push to master only | every module's `jacoco/jacoco.xml` as flag `unit`; every module's `jacoco-it/jacoco.xml` as flag `integration` - one half per flag |
+| `test` matrix | pull requests only | **both** halves, under one flag per suite (`flags: ${{ matrix.suite }}`) |
+<!-- file-refs: N/A - jacoco paths are generated build output under target/, named because the
+     asymmetry between the two lanes IS which file goes to which flag -->
+
+**A per-suite flag reading 0% on the default branch is correct, not a broken upload.** The flags
+endpoint reports default-branch coverage, and on master only `build` runs. A reader who does not know
+that files a bug against the uploader; this is the third time that has nearly happened.
+
+### The per-flag gates, and why they failed
+
+`codecov.yml` gates on `unit` and `integration` per flag, at `target: auto, threshold: 1%`, and makes
+the overall project number informational. Its reasoning is sound and worth reading in place: a total
+that compares five flags on a PR against two on master cannot be made honest by tuning a threshold.
+
+**The gates failed because the two lanes uploaded different file SETS, and the cause was the inert
+`**` glob.** The uploader's CLI does not expand `**`, and nothing routed `files:` through a shell, so
+the pattern arrived literally, matched nothing, and the CLI fell back to its own tree-wide search. On
+master's full build that search found EVERY jacoco report - both halves, every module - so `unit` and
+`integration` each received the whole tree and reported the same number. On a pull request each suite
+job has produced only its own half, so the same fallback found only that half.
+
+Measured, from the upload logs rather than inferred:
+
+| Lane | Flag | Declared `files:` | What the CLI actually uploaded |
+|---|---|---|---|
+| `build` (master) | `unit` | `jacoco/jacoco.xml` | **every jacoco report in the tree - both halves** (`not_found` on the glob, then tree-wide fallback) |
+| `build` (master) | `integration` | `jacoco-it/jacoco.xml` | the same set |
+| `test` (PR) | `integration` | both globs | 4 reports, all `jacoco-it` - the unit half does not exist in that job |
+<!-- file-refs: N/A - jacoco paths are generated build output under target/, and which files reach
+     which flag IS the defect described here -->
+
+So a PR's `integration` flag was compared against a master `integration` flag that silently contained
+the unit half as well. The delta measured that difference, not the branch. The confirming detail: on
+master both flags reported an identical figure, which only makes sense if both hold the same data.
+
+**It was the same defect as the one fixed for the test-results upload in this repository's history -
+a `files:` line that reads as configuration and does nothing.** The fix is the same, and every
+`codecov/codecov-action` call in `maven.yml` now carries it: a preceding step expands the pattern with
+`find`, hands the real comma-joined list over through `$GITHUB_OUTPUT`, and sets `disable_search:
+true` so the fallback cannot silently re-widen the set. An upload whose collector found nothing is
+skipped rather than handed an empty `files:`, because empty is what re-opens the fallback. The master
+`build` job collects the two halves into separate outputs, since one half per flag is the split these
+gates compare.
+
+**It could not be proven before merging, and it has since been proven on the server.** The
+comparison exists only there, and only once both sides have re-uploaded under real file lists, so the
+first clean per-flag comparison after master has run the `build` job was the evidence - and it
+arrived: master's own two flags now report different figures rather than the identical one that told
+us both held the same data, and astubbs#475, a pull request with no `.java` in its diff, showed
+`codecov/project/unit` and `codecov/project/integration` both green. Inside the window before that a
+PR was still compared against a base assembled the old way, so **a red per-flag gate there was the
+old defect being measured, not a regression**; a PR whose merge-base still predates the change can
+land inside the tail of it. The record is
+[`docs/inflight/ci-the-coverage-uploads-still-use-the-inert-glob.md`](inflight/ci-the-coverage-uploads-still-use-the-inert-glob.md),
+now closed, which carries the measurements and the files-count tell below.
+
+**A second, independent cause reads the same from the check list**: a master run cancelled before it
+uploaded, which leaves Codecov with no report for that base commit and every PR comparing against
+older master data. The files count in the diff block tells them apart - equal on both sides is the
+glob, base short by more than the PR adds is the missing upload - and the inflight note above carries
+the measurement. **The mechanism was `maven.yml`'s own concurrency group**: keyed on the ref, it
+cancelled master's in-progress `build` whenever another push to master landed inside the half hour
+that job takes, and `gh run list -R astubbs/parallel-consumer --workflow maven.yml --event push
+--branch master` showed that happening to roughly every other master commit. Push runs are now keyed
+per SHA, so no master run is ever superseded; the comment on the `concurrency:` block owns why that
+and not `cancel-in-progress: false`, which only ever holds one pending run and discards the rest. **And a cancelled run did not leave Codecov with NO report - it left a truncated one.** The `build`
+job's collector ran on `always()`, so whichever modules had finished before the cancellation were
+uploaded as that commit's base: master `ce6f39a47` was cancelled in module 3 of 11 and each flag
+received exactly one file, core's. The collector now runs only on a successful build, since the same
+truncation follows a failing module, and a base that is missing is replaced by the nearest whole one
+where a base that is short is compared against as if it were whole. A base commit that predates both
+changes can still be short, so the files-count tell stays useful until the merge-base of every open
+PR is a master commit that ran to completion.
+
+### Reading it without a browser
+
+The API answers **unauthenticated** because this repository is public, which is what makes it usable
+from CI and from a fresh agent sandbox:
+
+```
+https://api.codecov.io/api/v2/github/astubbs/repos/parallel-consumer/...
+```
+
+`totals/`, `flags/`, `commits/`, `branches/`, `coverage/` and `test-analytics/` all answer. `branch`
+and `commit_sha` filter server-side; `flags`, `interval` and `outcome` are accepted and **ignored**,
+which is the failure mode where a filter that does nothing reads as one that matched everything.
+[`docs/inflight-tool.md`](inflight-tool.md) owns the commands built on this.
+
 ## Self-hosted lanes
 
 Setup and operation: [`docs/self-hosted-runner.md`](self-hosted-runner.md). None of these gate
@@ -559,19 +1197,78 @@ never run on our own hardware.
 **`highcpu` is the only self-hosted label.** Declare labels in
 [`.github/actionlint.yaml`](../.github/actionlint.yaml) or actionlint flags them.
 
-- `pr-highcpu-fast-feedback.yml` ("highcpu") - on every in-repo PR plus dispatch. The lane that
-  earns the hardware; it carries the Chaos Pain Suite check.
-- `mutation-full-sweep.yml` - dispatch only: the whole-project PIT sweep
-  (`bin/ci-mutation-test.sh -Dverbose=true -Dthreads=N`). The PR-scoped mutation job in `maven.yml`
-  only covers classes changed against the base; this is its exhaustive counterpart.
+- `pr-highcpu-fast-feedback.yml` **was deleted on 2026-08-26**, and is named here because a lane
+  that used to exist is exactly what someone greps for. Both suites it carried had hosted
+  equivalents: chaos moved to the hosted gate (see
+  ["Chaos does not need the self-hosted box"](#chaos-does-not-need-the-self-hosted-box)), and its
+  `Performance (optional)` check ran the *same* `bin/performance-test.sh` as `maven.yml`'s
+  **required** `Performance Tests` - a non-gating duplicate of a gating check. What remained was an
+  on-demand benchmark nobody dispatched, so it was not worth a file. Read it at
+  `git show 5ae0cbfe4:.github/workflows/pr-highcpu-fast-feedback.yml`.
+- `mutation-full-sweep.yml` - **nightly plus dispatch**: the whole-project PIT sweep
+  (`bin/ci-mutation-test.sh -Dverbose=true -Dthreads=N`). `maven.yml`'s
+  `Mutation Tests (PIT, PR-scoped)` job only covers classes changed against the base; this is its
+  exhaustive counterpart.
 
-**There is no scheduled build, deliberately.** Every suite worth re-running is already a required
-check on each PR and runs again on every push to master, so a cron lane would only repeat covered
-work. **Do not add a lane for suites the gate already covers.** The repo's single cron lane,
-`dependency-audit.yml`, is not a counter-example: it runs no *suite*, and what it catches - a new
-advisory published against an unchanged dependency tree - is a function of elapsed time, which no
-PR-triggered check can ever see. That is the test to apply to any future scheduled lane: **does time
-alone change the answer?**
+### A required check must not wait on a non-gating lane
+
+`Mutation Tests (PIT, PR-scoped)` is its own job. It spent
+astubbs/parallel-consumer#457 as the last two steps of `scan: repo` and came back out in
+astubbs/parallel-consumer#463, because a **job emits one check run and that check does not report
+until the whole job finishes**. Folding an advisory lane into a required check therefore hands it a
+gate it was never supposed to hold - not over the merge *verdict*, which `continue-on-error` still
+protects, but over the *time* the verdict takes to arrive.
+
+PIT's runtime is bimodal: about **11 seconds** when no in-scope class changed, and up to **~20
+minutes** when it actually mutates. There is nothing in between. On job `101622402881` every other
+step of `scan: repo` - both duplication scanners, dependency review and the whole-tree CVE audit -
+was finished 3m29s into the job, and PIT alone held the required context for the remaining ~17
+minutes.
+
+The rule the fold broke, and the one to apply next time: **batch fast, bounded, gating work.** A
+lane that is slow, bimodal, or deliberately non-gating is the one shape that must not go into a
+required job. The other folds in that run - the two static analysers, the three no-build scanners,
+the CVE audit - are all fast, bounded and gating, and remain correct.
+
+### A green mutation tick usually means "measured nothing" - read the exit code
+
+`bin/ci-mutation-test.sh` answers in its exit code, and the script's own header owns the contract:
+**0** scored mutants, **2** could not run (a scope regex matching nothing in the tree, or PIT
+producing no statistics / zero mutants), **3** nothing in scope. Measured over the last 40
+`maven.yml` PR runs: 40 passes, zero mutants scored - the lane is correctly narrow, not broken. Only
+a **0** is evidence about test quality. `bin/test-ci-mutation-test.sh` guards the contract and runs
+in the lane ahead of it - advisory there, and non-advisory inside `repo: hygiene`'s
+`bin/check-all.sh --with-tests` sweep as well. The scope, the exclusions and the ranked widening list are in
+[`docs/inflight/ci-mutation-testing.md`](inflight/ci-mutation-testing.md); whether a skip should
+render grey rather than green is an open decision in
+[`docs/inflight/ci-mutation-lane-skip-reads-as-a-pass.md`](inflight/ci-mutation-lane-skip-reads-as-a-pass.md).
+
+**There is almost no scheduled build, deliberately.** Every suite worth re-running is already a
+required check on each PR and runs again on every push to master, so a cron lane would usually only
+repeat covered work. **Do not add a lane for suites the gate already covers.** The test to apply to
+any proposed scheduled lane is: **does time alone change the answer?**
+
+Two lanes are scheduled, and they clear that bar in different ways:
+
+- **`dependency-audit.yml`** passes the test outright. It runs no *suite*, and what it catches - a
+  new advisory published against an unchanged dependency tree - is purely a function of elapsed
+  time, which no PR-triggered check can ever see.
+- **`mutation-full-sweep.yml`** (nightly, 2026-08-26) **fails the test on paper and is a deliberate
+  exception.** A mutation score changes when the code changes, not when time passes, so the honest
+  trigger is per-merge - and per-merge is unusable at this repository's merge rate. Measured over the
+  last 60 master commits: up to 32 in a day, a **median gap of 0 minutes** (squash-merges arrive in
+  bursts), and **83% of gaps shorter than the sweep's own 31m27s job-elapsed runtime** (job elapsed
+  is the right clock here: it is how long a push has to arrive within to kill a running sweep; the
+  often-quoted 21m55s is only the PIT phase, and n=1). Per-push therefore either
+  piles dozens of concurrent sweeps onto one box, or - with a cancelling group - has four in five
+  killed before they finish, which is precisely the never-completes failure the lane was rebuilt to
+  escape. Since master moves every day, a nightly is in practice "after today's merges". The accepted
+  cost is that a regression is attributed to a **date** rather than a merge, so `git log` over that
+  day is the first step of triage.
+
+The exception is written here rather than left to contradict the rule silently. Note what makes it
+one: not that a schedule is convenient, but that the correct trigger was measured and found
+unusable. The workflow's `on:` block carries the same reasoning from its side.
 
 **Before pinning a job to a self-hosted label, confirm a runner serves it** -
 `gh api repos/astubbs/parallel-consumer/actions/runners` lists each runner's labels and online
@@ -581,3 +1278,15 @@ it, so the lane reports nothing at all and looks merely quiet.
 **Beware: `performance` names two unrelated things.** It is the *test suite*
 (`bin/performance-test.sh`, the required **Performance Tests** check, on every PR from `maven.yml`,
 `ubuntu-latest`). It is **not** a runner label - the only self-hosted label is `highcpu`.
+
+**Not every `@Tag("performance")` test runs in that required check.** Since 2026-09-07 a test may
+also carry `@Tag("capacity")`, which `bin/performance-test.sh` excludes
+(`-Dexcluded.groups=quarantined,capacity`) while the experiment runners, passing an empty exclusion,
+still select it. That is for tests whose output is a pass **rate** over many runs rather than an
+outcome - `MultiInstanceRebalanceTest`'s three churn profiles - and it exists because a required
+check that fails one run in fifteen for a reason no change to PC can move blocks merges while saying
+nothing about the change being merged. `MultiInstanceRebalanceTest#CAPACITY_TAG` and
+[`docs/inflight/test-largenumberofinstances-cannot-gate-a-merge.md`](inflight/test-largenumberofinstances-cannot-gate-a-merge.md)
+own the reasoning. **A lane that selects nothing passes**, so when either side of that split changes,
+read what the lane actually ran - `bin/performance-test.sh`'s own `NOT MEASURED` / `NONE FOUND`
+report is there for exactly this.

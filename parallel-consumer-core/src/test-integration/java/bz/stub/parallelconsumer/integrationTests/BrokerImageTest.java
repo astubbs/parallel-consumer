@@ -8,7 +8,6 @@ import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.admin.Config;
 import org.apache.kafka.common.config.ConfigResource;
-import org.apache.kafka.common.utils.AppInfoParser;
 import org.junit.jupiter.api.Test;
 import pl.tlinkowski.unij.api.UniLists;
 
@@ -16,6 +15,7 @@ import java.util.concurrent.TimeUnit;
 
 import static bz.stub.parallelconsumer.integrationTests.BrokerIntegrationTest.FALLBACK_IMAGE;
 import static bz.stub.parallelconsumer.integrationTests.BrokerIntegrationTest.imageForClientVersion;
+import static bz.stub.parallelconsumer.integrationTests.BrokerIntegrationTest.kafkaClientsVersion;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -41,7 +41,7 @@ class BrokerImageTest extends BrokerIntegrationTest<String, String> {
      */
     @Test
     void theBrokerUnderTestIsTheApacheKafkaImage() {
-        String running = runningImage();
+        String running = runningBrokerImage();
         log.info("Broker under test: {}", running);
 
         assertThat(running)
@@ -55,9 +55,9 @@ class BrokerImageTest extends BrokerIntegrationTest<String, String> {
      */
     @Test
     void theBrokerVersionMatchesTheClientOnTheClasspath() {
-        String clientVersion = AppInfoParser.getVersion().split("-")[0];
+        String clientVersion = kafkaClientsVersion().split("-")[0];
 
-        assertThat(runningImage())
+        assertThat(runningBrokerImage())
                 .as("broker image must carry the client's own Kafka version. If this fails after a " +
                         "-Dkafka.version bump, the requested release has no apache/kafka image and the " +
                         "suite silently fell back - the run is testing a mismatched pair, not the one asked for")
@@ -75,20 +75,13 @@ class BrokerImageTest extends BrokerIntegrationTest<String, String> {
      */
     @Test
     void theRunningBrokerReportsTheClientsKafkaRelease() {
-        String[] client = AppInfoParser.getVersion().split("-")[0].split("\\.");
+        String[] client = kafkaClientsVersion().split("-")[0].split("\\.");
         String clientMajorMinor = client[0] + "." + client[1];
 
         assertThat(describeTheRunningBroker().get("inter.broker.protocol.version").value())
                 .as("the broker's OWN reported protocol version must match the client's release. A tag can be " +
                         "re-pointed or mirrored; this asks the running process instead of trusting its label")
                 .startsWith(clientMajorMinor);
-    }
-
-    /**
-     * The image of the container that is actually running, from a Docker inspect.
-     */
-    private String runningImage() {
-        return kafkaContainer.getContainerInfo().getConfig().getImage();
     }
 
     /**

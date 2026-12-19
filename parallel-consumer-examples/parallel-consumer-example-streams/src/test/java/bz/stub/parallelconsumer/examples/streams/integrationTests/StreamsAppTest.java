@@ -25,7 +25,7 @@ public class StreamsAppTest extends BrokerIntegrationTest<String, String> {
         ensureTopic(StreamsApp.outputTopicName, 1);
 
         // Dependencies injected via the constructor - no subclass/override hooks needed.
-        StreamsApp coreApp = new StreamsApp(BrokerIntegrationTest.kafkaContainer.getBootstrapServers());
+        StreamsApp coreApp = new StreamsApp(BrokerIntegrationTest.kafkaBootstrapServers());
 
         coreApp.run();
 

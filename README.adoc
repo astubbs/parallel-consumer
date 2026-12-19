@@ -61,7 +61,7 @@ This is a community-maintained fork of https://github.com/confluentinc/parallel-
 // namespace they are moving OFF, and a summary that names only the destination cannot say that.
 // rename-packages.sh would otherwise rewrite it into a package that moves to itself.
 // rename-packages: freeze-begin(fork-summary)
-*Behaviour* is a drop-in replacement for upstream 0.5.x: the API is source-compatible, and the committed offset format is unchanged, so an existing consumer group upgrades in place without resetting or migrating offsets.
+*Behaviour* is a drop-in replacement for upstream 0.5.x for most users: the committed offset format is unchanged, so an existing consumer group upgrades in place without resetting or migrating offsets, and the API changes are the short list under Breaking in the link:CHANGELOG.md[changelog].
 Two identifiers do change in 0.6.0.0, and both are mechanical: the Maven `groupId` becomes `bz.stub.parallelconsumer`, and the Java packages *move* with it, from `io.confluent.parallelconsumer.*` to `bz.stub.parallelconsumer.*`.
 See <<upgrading-from-upstream,Upgrading from upstream 0.5.x>> for the steps.
 // rename-packages: freeze-end(fork-summary)
@@ -80,15 +80,6 @@ TIP: If you like this project, please ⭐ Star it in GitHub to show your appreci
 
 NOTE: This is a community-maintained project with no commercial support.
 See the <<Support and Issues>> section for more information.
-
-[[trademarks]]
-[NOTE]
-.Trademarks
-====
-KAFKA is a registered trademark of The Apache Software Foundation and has been licensed for use by Antony Stubbs and contributors. Antony Stubbs and contributors have no affiliation with and are not endorsed by The Apache Software Foundation.
-
-See <<Attribution>> for the other Apache marks referenced in this document.
-====
 
 [[when-to-use]]
 == When to use this library (vs KIP-932 Share Groups)
@@ -541,10 +532,15 @@ Where `${project.version}` is the version to be used:
 ----
 
 <1> Setup your clients as per normal.
-A Producer is only required if using the `produce` flows.
+A Producer is only required if using the `produce` flows: hand PC either a finished `Producer` instance, or the configuration to build one from as `producerConfig` - any `ProducerConfig` key, serializers included, and PC builds it with `new KafkaProducer<>(config)`.
+In the transactional commit mode, set `transactional.id` in that configuration as you would when building the producer yourself.
 <2> Choose your ordering type, `KEY` in this case.
 This ensures maximum concurrency, while ensuring messages are processed and committed in `KEY` order, making sure no offset is committed unless all offsets before it in it's partition, are completed also.
 <3> The maximum number of concurrent processing operations to be performing at any given time.
+In the core module this is the size of the worker pool: a fixed `ThreadPoolExecutor` whose core and maximum size are both `maxConcurrency`, its platform threads created on demand as work arrives and kept once created.
+A value far above the core count is right for IO-bound functions, because a thread parked on an HTTP call or a database write costs stack memory and little else; for a CPU-bound function it is context-switch cost, so set it near the core count instead.
+It also sizes the buffer: the in-flight target is `maxConcurrency * batchSize * loadFactor`, so it decides how many records are held in memory as well as how many are processed at once (`messageBufferSize` fixes that number independently, see <<ordered-by-partition>>).
+In the Vert.x, Reactor and Mutiny modules it is a ceiling on outstanding asynchronous work, not a thread count.
 Also, because the library coordinates offsets, `enable.auto.commit` must be disabled in your consumer.
 <5> Subscribe to your topics
 
@@ -606,12 +602,17 @@ You can also optionally provide a callback function to be run after the message(
                 }
         );
 
+[[callbacks-vs-streams]]
 ==== Callbacks vs Streams
 
 You have the option to either use callbacks to be notified of events, or use the `Streaming` versions of the API, which use the `java.util.stream.Stream` system:
 
 * `JStreamParallelStreamProcessor`
 * `JStreamVertxParallelStreamProcessor`
+
+IMPORTANT: The returned stream is *live*. It yields each result as it is produced and waits in between, and it ends when you close the consumer -- after delivering whatever was already queued.
+So consume it on a thread that can stay with it, as the Vert.x example below does; consuming it is what keeps the result queue drained.
+A consumer that walks away early leaves nobody draining, which is what caused link:https://github.com/confluentinc/parallel-consumer/issues/912[confluentinc#912].
 
 In future versions, we plan to look at supporting other streaming systems like https://github.com/ReactiveX/RxJava[RxJava] via modules.
 
@@ -622,6 +623,13 @@ The library also supports sending a batch or records as input to the users proce
 Using this, you can process several records in your function at once.
 
 To use it, set a `batch size` in the options class.
+
+IMPORTANT: `batchSize` is a maximum, not a target. A batch is whatever work is eligible at the moment it is
+assembled, sliced into chunks of at most `batchSize`; the library never waits for a batch to fill. A consumer that
+keeps up with its input therefore sees small batches, often of one record, and only sees full batches once lag
+builds. With key or partition ordering the slice is drawn from what the shards can offer at that instant, so it is
+bounded by eligible work, not by the topic's backlog. Waiting until N records or T elapses (micro-batching) is a
+deferred capability, not a setting - see <<roadmap>>.
 
 There are then various access methods for the batch of records - see the `PollContext` object for more information.
 
@@ -667,9 +675,16 @@ There is no guarantee that the messages will be retried again in the same batch.
             Map<String, String> params = UniMaps.of("recordKey", consumerRecord.key(), "payload", consumerRecord.value());
             return new RequestInfo("localhost", port, "/api", params); // <1>
         });
+
+        resultConsumer = new Thread(() -> // <2>
+                resultStream.forEach(result -> log.info("From result stream: {}", result)),
+                "vertx-result-stream-consumer");
+        resultConsumer.start();
 ----
 
 <1> Simply return an object representing the request, the Vert.x HTTP engine will handle the rest, using it's non-blocking engine
+<2> The stream is live -- it waits for results and ends when the consumer is closed -- so it gets a thread of its own rather than blocking startup.
+Consuming it is what keeps the result queue drained; `close()` then joins this thread once the stream has ended.
 
 See the link:{project_root}/parallel-consumer-examples/parallel-consumer-example-vertx/src/main/java/bz/stub/parallelconsumer/examples/vertx/VertxApp.java[Vert.x example] project, and it's test.
 
@@ -741,6 +756,19 @@ image::https://lucid.app/publicSegments/view/43f2740c-2a7f-4b7f-909e-434a5bbe3fb
 
 See the link:{project_root}/parallel-consumer-examples/parallel-consumer-example-streams/src/main/java/bz/stub/parallelconsumer/examples/streams/StreamsApp.java[Kafka Streams example] project, and it's test.
 
+[[several-instances]]
+=== Several instances in one application: isolation versus sharing
+
+An instance is the isolation boundary. Each `ParallelStreamProcessor` owns its `KafkaConsumer` and `group.id`, its worker pool sized by `maxConcurrency`, its buffer and its commit cadence, and pauses its own poller when its own buffer fills. Nothing is shared between two instances in one JVM unless you share it.
+
+So for a service with more than one workload -- a fast command topic and a slow, heavy event topic, say, or the stages of a fan-out pipeline -- run one instance per workload, each with its own consumer group. Each stage's lag is then its own signal, back-pressure is per stage, and a slow workload cannot starve a fast one, because they do not share a pool. The `pcinstance` metrics tag (see <<metrics>>) keeps their meters apart in one registry.
+
+The reasons to share one instance across topics are fewer: one group to operate, one set of threads. The costs are what sharing always costs here -- interference between workloads, lag and back-pressure that look global, and no in-library scheduler to make one instance fair across its topics. Prefer separate instances unless the workloads are alike.
+
+Two things not to share: a `KafkaConsumer` between instances, ever; and a `Producer` between instances in the transactional commit mode, where each instance needs its own `transactional.id`. Two instances in the *same* `group.id` on one JVM only split the partitions between them and isolate nothing.
+
+Thread cost is the sum of `maxConcurrency` across instances, in the core module a fixed pool of platform threads per instance, so size each stage for what its downstream can take rather than for speed. Limiting one stage by another's capacity is not built in: today it is that stage's `maxConcurrency`, or `pauseIfRunning()` and `resumeIfPaused()` driven by a monitor of the downstream group's lag. Group-wide rate limiting and self-tuning concurrency are on the <<roadmap>>.
+
 [[upgrading]]
 == Upgrading
 
@@ -788,9 +816,10 @@ find . -name '*.java' -exec sed -i 's/io\.confluent\.parallelconsumer/bz.stub.pa
 NOTE: That `sed -i` is GNU syntax. On macOS or BSD, use `sed -i '' -e 's/…/…/g'` instead -- BSD `sed` reads the argument after `-i` as a backup-file suffix.
 // rename-packages: freeze-end(upgrade-instructions)
 
-Nothing else changes.
-The API is source-compatible, so beyond the import lines no source edit is needed, and most codebases reference only a handful of types.
-Committed offset metadata is unchanged too, so an existing consumer group can be upgraded in place without resetting or migrating offsets.
+For most codebases nothing else changes: they reference only a handful of types, and none of those moved beyond the package.
+The exceptions are the Breaking section of the link:CHANGELOG.md[changelog], and it is short: a commit that exhausts its budget throws `OffsetCommitBudgetExceededException` instead of Kafka's bare exception, the JStream result stream now blocks until close, `InternalRuntimeException` is renamed `PCInternalRuntimeException`, `RecordContext` equality is now identity, and two narrowings of the internal controller's subclass surface.
+Read it once before you upgrade.
+Committed offset metadata is unchanged, so an existing consumer group can be upgraded in place without resetting or migrating offsets.
 The library's shared internal utilities moved with the rest, into `bz.stub.parallelconsumer.internal.utils` -- they were always plumbing, they are not part of the published API, and they are now named as such.
 
 === From 0.4 to 0.5
@@ -834,6 +863,7 @@ This is the fastest option.
 .Unordered concurrent processing of message
 image::https://lucid.app/publicSegments/view/aab5d743-de05-46d0-8c1e-0646d7d2946f/image.png[align="center"]
 
+[[ordered-by-partition]]
 === Ordered by Partition
 
 At most only one message from any given input partition will be in flight at any given time.
@@ -1061,6 +1091,34 @@ NOTE:: As with the `synchronous` processing mode, this will also block the proce
 
 CAUTION: This cannot be true for any externally integrated third party system, unless that system is __idempotent__.
 
+[[transaction-system-verified]]
+==== What is machine-checked, as of 2026-08-08
+
+The guarantees on this page are enumerated as a register (`TransactionalClaim`) and each one is tied to a test.
+A build fails if a claim recorded as covered has no test, and also if a claim's sentence here is edited without updating the register - so this section cannot quietly drift from what is actually verified.
+
+The distinction between the two lists below is deliberate, because it is what the evidence actually supports.
+
+*Verified against a real broker:* an open transaction is invisible at `read_committed` while a `read_uncommitted` reader sees it; a `read_committed` consumer is blocked at the first still-open transaction rather than filtering around it; an aborted or timed-out transaction never becomes visible; a crash before commit leaves neither the results nor the source offset, and the replay commits them together with each result present exactly once; and if one `send` in a `pollAndProduceMany` result set fails terminally - for example a record over `max.request.size` - none of that result set becomes visible.
+
+*Verified in-process, against the lock and options machinery with a mocked producer:* all parallel workers share one bulk transaction; no record is produced whose source offset is excluded from the transaction being committed -- *on the periodic commit path, but see the exception below*; processing is blocked for the duration of the commit lock; and the commit interval default changes when transactional mode is selected.
+These are real proofs of PC's own logic, but no broker takes part in them - so read them as statements about what PC does, not about what a cluster observed.
+
+Each claim in both lists has a negative control that was observed to fail: the mechanism it guards was deliberately broken and the test went red for the stated reason.
+
+NOTE: One documented exception to the two revoke-path guarantees above: a revocation asks the control thread to drain and commit and waits for it, bounded by `commitLockAcquisitionTimeout`. If that wait expires unserved, the revocation declines and the rebalance is at-least-once for the revoked partitions, logged at WARN naming them. Every case the proofs and the broker-level rebalance check exercise is served.
+
+The terminally-failed-send case above used to leave a *partial* result set visible to a `read_committed` consumer, silently, because a producer callback threw and pre-empted the Kafka client's own transition of the transaction into an abortable state.
+It was found by these tests and fixed; the test that found it is now the regression test.
+
+The commit-interval default used to be applied by comparing your configured value against the default by reference identity, so `commitInterval(ParallelConsumerOptions.DEFAULT_COMMIT_INTERVAL)` in transactional mode was treated as "not set" and silently replaced with 100ms - fifty times the broker load configured, with no log line.
+Found by this register, fixed in astubbs/parallel-consumer#422: unset is now the absence of a value, and any value you set is kept, whatever it equals.
+
+One guarantee is attributed rather than re-proved here, and is marked as such in the register: the commit-lock timeout failing fast.
+It is covered by an existing test, but no negative control was observed for it, so it is not recorded as proved.
+The produce-lock timeout returning the record for retry started out the same way and no longer is: the eager-processing test holds the commit lock shut until a worker's acquisition is observed to time out, then watches that record's retry succeed, and removing the hold turns it red.
+It is recorded `PROVED`.
+
 For implementations details, see the <<Transactional System Architecture>> section.
 
 .From the Options Javadoc
@@ -1100,9 +1158,10 @@ For implementations details, see the <<Transactional System Architecture>> secti
          * message replay may cause duplicates in external systems which is unavoidable - external systems must be
          * idempotent).
          * <p>
-         * The default commit interval {@link AbstractParallelEoSStreamProcessor#KAFKA_DEFAULT_AUTO_COMMIT_FREQUENCY}
+         * The default commit interval {@link ParallelConsumerOptions#DEFAULT_COMMIT_INTERVAL}
          * gets automatically reduced from the default of 5 seconds to 100ms (the same as Kafka Streams <a
          * href=https://docs.confluent.io/platform/current/streams/developer-guide/config-streams.html">commit.interval.ms</a>).
+         * The reduction applies only when no interval was set; an interval set explicitly is kept, whatever its value.
          * Reducing this configuration places higher load on the broker, but will reduce (but cannot eliminate) replay
          * upon failure. Note also that when using transactions in Kafka, consumption in {@code READ_COMMITTED} mode is
          * blocked up to the offset of the first STILL open transaction. Using a smaller commit frequency reduces this
@@ -1301,6 +1360,12 @@ Gauge `pc.shards.size{subsystem=shardmanager}`
 
 Number of records queued for processing across all shards
 
+**Shards Max Size**
+
+Gauge `pc.shards.max.size{subsystem=shardmanager}`
+
+Maximum number of records queued in any single shard (the most-loaded shard) - useful for spotting hot-key shards under KEY ordering
+
 ==== Work Manager
 
 **Inflight Records**
@@ -1420,7 +1485,7 @@ NOTE:: any additional binders / metrics need to be cleaned up appropriately - fo
 Maven Central as `bz.stub.parallelconsumer`, and it is where fixes, releases and issue triage land.
 The original {base_confluent_url}[confluentinc/parallel-consumer] is no longer actively maintained.
 
-For what has already shipped, see the link:CHANGELOG.adoc[CHANGELOG].
+For what has already shipped, see the link:CHANGELOG.md[CHANGELOG].
 
 For the direction of the project, see link:docs/data/roadmap.yaml[the roadmap data]. For work in progress and
 known defects, use the {issues_link}[issue tracker on this repository]. We mirrored every open issue from
@@ -1534,6 +1599,25 @@ link:docs/data/module-maturity.yaml[the module-maturity data].
 * Integration tests require a https://docs.docker.com/docker-for-mac/[running locally accessible Docker host].
 * Has a Maven `profile` setup for IntelliJ Idea, but not Eclipse for example.
 
+[[build-jdk-and-bytecode-level]]
+=== Build JDK and bytecode level
+
+Building from source needs *JDK 17* - not the Java 8 the library runs on, and not a newer JDK either.
+
+The parent `pom.xml` sets `source.version` to 17 and `release.target` to 8: the sources are Java 17, and the command-line build compiles them to Java 8 bytecode with the https://github.com/bsideup/jabel[Jabel] javac plugin (`--release 8`, see the `maven-compiler-plugin` configuration).
+That is why the jar runs on Java 8 while the code that produced it does not compile there.
+
+* *JDK 17, specifically.* The Maven enforcer's `requireJavaVersion` rule rejects anything older than `source.version`, and JDK 21 or newer fails in the other direction: Jabel 1.0.0 bundles a Byte Buddy that refuses class-file version 65, so `javac` cannot load the plugin at all.
+CI builds on Temurin 17, and that is the toolchain this repository is tested on - the measurements are in link:{project_root}/docs/solutions/build-errors/error-prone-jabel-and-the-jdk-that-satisfies-neither-2026-08-25.md[docs/solutions/build-errors/error-prone-jabel-and-the-jdk-that-satisfies-neither-2026-08-25.md].
+* *The Mutiny module is the exception.* SmallRye Mutiny is itself compiled for Java 17 and implements `java.util.concurrent.Flow`, which a release level of 8 hides, so `parallel-consumer-mutiny` overrides `release.target` to 17 and emits Java 17 bytecode - the same floor it needs at runtime, see <<java-version-per-module>>.
+Core, Vert.x and Reactor stay at Java 8.
+* *IntelliJ IDEA does not use Jabel.* Importing the project activates the `intellij-idea-only` Maven profile, which compiles at `source.version` for `source`, `target` and `release` alike and drops Jabel from the annotation processors, because the IDE's compiler cannot run it.
+Plain `mvn` on the command line uses Jabel with `--release 8` as above.
+* *Tests run on the JDK that launched Maven.* Surefire and Failsafe fork `${jvm.location}/bin/java`, which defaults to `${java.home}`.
+The `jvm8-release` and `jvm9-release` profiles point it at a `jvm8.location` / `jvm9.location` property instead, for running the suite on the target JVM before a release; the pom marks `jvm8-release` as currently broken.
+
+The first command in a fresh clone, and the generated-sources trap behind it, are in <<Maven targets>> and link:{project_root}/docs/building.md[docs/building.md].
+
 === Notes
 
 The unit test code is set to run at a very high frequency, which can make it difficult to read debug logs (or impossible).
@@ -1565,6 +1649,10 @@ This is because GitHub https://github.com/github/markup/issues/1095[doesn't prop
 The source of truth readme is in link:{project_root}/src/docs/README_TEMPLATE.adoc[].
 
 === Maven targets
+
+The first command in a fresh clone is a whole-reactor `mvn clean install -DskipTests`.
+The test sources need code that is *generated* at the `generate-test-sources` phase, so any invocation that stops earlier - `mvn compile` above all - leaves it absent and the tests then fail to compile with `cannot find symbol: class ManagedTruth`.
+See the Note below, and link:{project_root}/docs/building.md[docs/building.md] for the full recipe.
 
 [qanda]
 Compile and run all tests::
@@ -1600,8 +1688,12 @@ git bisect run ./bisect.sh
 ----
 
 Note::
-`mvn compile` - Due to a bug in Maven's handling of test-jar dependencies - running `mvn compile` fails, use `mvn test-compile` instead.
-See https://github.com/confluentinc/parallel-consumer/issues/162[confluentinc issue #162]
+`mvn compile` fails on a fresh clone, and misleadingly: it dies resolving `parallel-consumer-core:jar:tests` for the `parallel-consumer-vertx` module, which reads like a broken repository or a network outage.
+It is neither - `compile` stops before `test-compile`, so core's test-jar is never produced inside that reactor run.
+Where that jar is already cached from an earlier `install`, the same command instead succeeds while generating nothing, and the failure resurfaces later as `cannot find symbol: class ManagedTruth`.
+Use `mvn clean install -DskipTests` or `mvn test-compile` instead.
+See https://github.com/confluentinc/parallel-consumer/issues/162[confluentinc#162],
+https://github.com/astubbs/parallel-consumer/issues/180[astubbs#180] / https://github.com/confluentinc/parallel-consumer/issues/861[confluentinc#861],
 and this https://stackoverflow.com/questions/4786881/why-is-test-jar-dependency-required-for-mvn-compile[Stack Overflow question].
 
 === Build Scripts
@@ -1692,6 +1784,31 @@ docker container ls --filter 'label=org.testcontainers=true'
 
 See https://github.com/testcontainers/testcontainers-java/pull/1781[this testcontainers PR] for details on the reusable containers feature.
 
+=== Searching the repository across every branch
+
+Most of what this project knows about itself is not on `master`.
+Measured 2026-09-01: **580 of the 901 documents under `docs/` exist only on branches that have not merged**, because a note travels with the work that produced it and many of those branches never land.
+
+So `grep` in your checkout answers a narrower question than the one you asked, and returns a false negative carrying the authority of a completed check.
+
+`bin/inflight.mjs` is the front door for asking across every ref instead:
+
+[source,bash]
+----
+node bin/inflight.mjs help                                  # every command, and when to reach for it
+node bin/inflight.mjs prior-art --headings <term>           # before forming any hypothesis
+node bin/inflight.mjs note find <fuzzy-name>                # which note is this, and who carries it
+node bin/inflight.mjs note drift <path>                     # what other branches have that master does not
+node bin/inflight.mjs branch <ref>                          # what a branch is, and whether anything tracks it
+node bin/inflight.mjs stranded                              # work that will be lost if nobody acts
+----
+
+Every command exits `0` when it *ran* — whatever it found — and `2` when it could not run.
+That distinction is the point: "nothing, across 436 refs" is a result, and a search that never happened is not.
+
+Worked examples, including the CI failure that this tool diagnosed on its own pull request, are in link:docs/inflight-tool.md[`docs/inflight-tool.md`].
+It reads the repository only; it is not a task tracker and owns no schema of its own.
+
 == Implementation Details
 
 === Core Architecture
@@ -1738,6 +1855,81 @@ This is not an _exactly once guarantee_, as message replay cannot be prevented a
 CAUTION: Note that Kafka's Exactly Once Semantics (EoS) (transactional processing) also does not prevent _duplicate message replay_ - it *presents* an _effectively once_ result messages in Kafka topics.
 Messages may _still_ be replayed when using `EoS`.
 This is an important consideration when using it, especially when integrating with thrid party systems, which is a very common pattern for utilising this project.
+
+[[reducing-duplicate-replay]]
+==== Reducing duplicate replay: choose the cooperative assignor, and drain on close
+
+Two settings dominate how many messages get replayed when your consumer group changes membership, and
+neither is specific to this library -- they are ordinary Kafka consumer behaviour. They are called out
+here because the effect is large, it is easy to leave on the worse setting by accident, and the cost
+lands as duplicate work in *your* processing function.
+
+. *Use `CooperativeStickyAssignor`.* Under the default eager protocol, *any* membership change revokes
+*every* partition from *every* member, so all in-flight work everywhere is abandoned and redelivered --
+including on members that were not joining or leaving. Cooperative rebalancing keeps existing
+assignments and moves only what must move.
+. *Close by draining* (`closeDrainFirst()`), not `close()`. `close()` is
+`closeDontDrainFirst()`: it abandons in-flight work rather than finishing it, so that work is
+redelivered to whoever picks the partition up. Draining lets it finish and commit first.
+
+The ordering matters: the assignor is the larger effect by far, because it governs work abandoned on
+*every* member, while the close mode only governs the work of the instance actually shutting down.
+
+.Duplicate deliveries under deliberate rebalance churn, 250,000 records
+[cols="2,1,1", options="header"]
+|===
+| Configuration | Duplicates | Share of total
+
+| Eager assignor, `close()`
+| 2,421
+| ~1.0%
+
+| Eager assignor, `closeDrainFirst()`
+| 2,007
+| ~0.8%
+
+| `CooperativeStickyAssignor`, `close()`
+| 405
+| ~0.16%
+
+| `CooperativeStickyAssignor`, `closeDrainFirst()`
+| 369
+| ~0.15%
+|===
+
+CAUTION: *Where these numbers come from, and what they are not.* They were measured on 2026-08-19 by
+this project's *chaos test suite* -- `ChaosRevokeUnderWorkIT` and its cooperative and draining
+variants -- on a single seed, `4734674029169027864`, one run per configuration. That suite stops and
+restarts fleet members every few hundred milliseconds for a solid minute while deliberately slow
+records are in flight, and is built to be far more hostile than production precisely so effects like
+this are visible at all.
++
+So: *do not read these as rates you should expect.* A normally-operating deployment rebalances
+rarely and would see a small fraction of this, and one run per cell is a direction rather than a
+precise figure. The *relative* ordering between the four configurations is the part that carries
+over, and it is large enough that a single run establishes it.
++
+To regenerate them, run the four cells against the same seed and count deliveries beyond the
+expected record total:
++
+[source,bash]
+----
+./mvnw -Pci -pl parallel-consumer-core -am verify -DskipUTs=true \
+  -Dincluded.groups=chaos -Dexcluded.groups= \
+  -Dchaos.seed=4734674029169027864 \
+  -Dit.test='ChaosRevokeUnderWorkIT'                  # eager, close()
+# then ChaosRevokeUnderWorkDrainIT, ChaosRevokeUnderWorkCooperativeIT,
+# ChaosRevokeUnderWorkCooperativeDrainIT for the other three cells
+----
++
+NOTE: A forthcoming demonstration application will supersede this table by running these
+configurations interactively -- against your own topic and your own processing function, which
+answers the question a published table never can.
+
+None of this makes replay impossible, and nothing can: as stated above, replay across failure cannot
+be prevented, so a processing function that must not repeat side effects still needs to be idempotent
+or externally deduplicated. These settings reduce how often you pay that cost, not whether you must
+handle it.
 
 As mentioned previously, offsets are always committed in the correct order and only once all previous messages have been successfully processed; regardless of <<ordering-guarantees,ordering mode>> selected.
 We call this the "highest committable offset".
@@ -1804,7 +1996,7 @@ So it's very efficient.
 
 == Attribution
 
-KAFKA is a registered trademark of The Apache Software Foundation and has been licensed for use by Antony Stubbs and contributors. Antony Stubbs and contributors have no affiliation with and are not endorsed by The Apache Software Foundation.
+KAFKA is a registered trademark of The Apache Software Foundation. Parallel Consumer for Apache Kafka is an independent, community-maintained library that works with Apache Kafka. It has no affiliation with, and is not endorsed by, The Apache Software Foundation.
 
 http://www.apache.org/[Apache®], http://kafka.apache.org/[Apache Kafka], and http://kafka.apache.org/[Kafka®] are either registered trademarks or trademarks of the http://www.apache.org/[Apache Software Foundation] in the United States and/or other countries.
 
@@ -1823,7 +2015,7 @@ https://www.google.com/url?q=https://www.yourkit.com/.net/profiler/&source=gmail
 
 // The changelog is deliberately NOT embedded here - it used to be `include::`d in full, which put
 // every release note (build and CI detail included) into the README, and made every changelog edit a
-// two-file change: CHANGELOG.adoc plus the generated README.adoc.
+// two-file change: CHANGELOG.md plus the generated README.adoc.
 == Change Log
 
-Release notes for every version live in link:CHANGELOG.adoc[CHANGELOG.adoc].
+Release notes for every version live in link:CHANGELOG.md[CHANGELOG.md].
