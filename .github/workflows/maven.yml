@@ -11,6 +11,13 @@
 #   prepare-deps rotating cache. Do NOT use setup-java's built-in `cache: maven`
 #   anywhere - its immutable keys can freeze an incomplete cache permanently.
 #   See docs/solutions/build-errors/maven-central-timeout-azure-west-regions-2026-04-21.md
+#   The Maven DISTRIBUTION the wrapper runs is a second, separate cache (~/.m2/wrapper): prepare-deps
+#   saves it once per wrapper version and every job that runs ./mvnw restores it before its first
+#   call - otherwise each job downloads apache-maven-*-bin.zip from Central, and Central answers
+#   HTTP 429 often enough to fail a lane before any test runs. Its own key, not a second path on the
+#   repository cache: that cache's key is shared with dependency-audit.yml, perf-baseline.yml and
+#   quarantine-lane.yml, and actions/cache matches on the path list, so changing it there would cold-
+#   miss all three.
 
 name: CI
 
@@ -86,6 +93,12 @@ jobs:
           key: setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
             setup-java-Linux-x64-maven-
+      - name: Restore Maven wrapper distribution
+        id: wrapper-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - name: Download all dependencies
         run: ./mvnw --batch-mode -Pci dependency:go-offline -DincludeScope=test -U
       - name: Save Maven cache (rotating key)
@@ -94,6 +107,14 @@ jobs:
         with:
           path: ~/.m2/repository
           key: setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}-${{ github.run_id }}
+      # Saved only on a miss: the key changes only when the wrapper's distributionUrl does, and an
+      # immutable key is safe here because ./mvnw has just run successfully out of this directory.
+      - name: Save Maven wrapper distribution
+        if: success() && steps.wrapper-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
 
   # ── PR Builds ──────────────────────────────────────────────────────────
 
@@ -296,6 +317,11 @@ jobs:
           key: setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
             setup-java-Linux-x64-maven-
+      - name: Restore Maven wrapper distribution
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - name: ${{ matrix.name }}
         # ce-optimize harness: a dispatch naming a suite runs only that suite's entries; the other
         # matrix jobs still spin up (a job-level `if` cannot read `matrix`) but do nothing.
@@ -631,6 +657,11 @@ jobs:
           key: setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
             setup-java-Linux-x64-maven-
+      - name: Restore Maven wrapper distribution
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - name: Build and Test (Kafka 4.x)
         run: ${{ matrix.cmd }} -Dkafka.version=4.4.0 -Djackson.examples.version=2.21.7
       # Same inert-`**` fix as the `test` matrix upload, whose step comment carries the reasoning.
@@ -932,6 +963,12 @@ jobs:
           key: setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
             setup-java-Linux-x64-maven-
+      - name: Restore Maven wrapper distribution
+        if: ${{ !cancelled() && env.CVE_SCAN_CREDENTIALS_PRESENT == 'true' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
 
       # Before the guard runs, prove the guard still works - the sequencing repo-hygiene.yml uses
       # (bin/check-all.sh runs every self-test ahead of the gates). A guard nobody has watched fail
@@ -1083,6 +1120,11 @@ jobs:
           key: setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
             setup-java-Linux-x64-maven-
+      - name: Restore Maven wrapper distribution
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
 
       - name: Self-test the mutation verdict
         # Ahead of the lane it protects, the same ordering repo-hygiene.yml uses.
@@ -1165,6 +1207,11 @@ jobs:
           key: setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
             setup-java-Linux-x64-maven-
+      - name: Restore Maven wrapper distribution
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
 
       # Meta's Infer, every Java checker it ships - not just RacerD. RacerD is the only detector here
       # that finds races WITHOUT being told where to look: Error Prone's GuardedBy only fires where
@@ -1369,6 +1416,11 @@ jobs:
           key: setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
             setup-java-Linux-x64-maven-
+      - name: Restore Maven wrapper distribution
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - name: Build and Test
         run: bin/ci-build.sh
       # PER-SUITE FLAGS, MATCHING THE PR LANE - because the base and the head have to be measured

@@ -89,7 +89,9 @@ document. This section is the detail behind it.
   a prefix-key cache restore, and go red honestly if they genuinely cannot resolve. Push to
   master runs a single full `bin/ci-build.sh` on the default Kafka version to gate SNAPSHOT
   publishing. All jobs use explicit `cache/restore` with rotating keys from the `prepare-deps`
-  job - never `setup-java cache: 'maven'`.
+  job - never `setup-java cache: 'maven'`. The Maven distribution `./mvnw` runs is a second,
+  separately keyed cache (`~/.m2/wrapper`), because Central rate-limits its download with HTTP 429;
+  the header comment of `maven.yml` owns why it is not a second path on the dependency cache.
 - **`publish.yml`** - publishes to Maven Central on every push to `master`. The pom version is the
   source of truth: `-SNAPSHOT` versions deploy as snapshots, non-snapshot versions deploy as full
   releases (and create a git tag + GitHub release). See [`docs/releasing.md`](releasing.md).
