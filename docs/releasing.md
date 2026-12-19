@@ -19,6 +19,12 @@ upstream commit; see
    **pushes to `master`** via `RELEASE_PAT`), refuses if master's latest *CI* workflow run is not
    green, then checks out that tag, deploys it to Maven Central, and cuts a GitHub release.
    `master` ends on the next `-SNAPSHOT`.
+3. **Once the release is fetchable from Maven Central** (the workflow's Central check passes), bump
+   the `<version>` in the dependency snippets of `src/docs/README_TEMPLATE.adoc` to the new release,
+   regenerate `README.adoc` with `./mvnw -N asciidoc-template:build`, and land both in a PR. Nothing
+   automates this: the template holds the version as a literal, not a pom property, and
+   `release:prepare` rewrites only the poms. Do it no earlier - a README advertising a version
+   Central does not serve yet is a broken install instruction.
 
 Snapshots publish automatically on every push to `master` (`publish.yml`). Releases are blocked
 while the quarantine lane is non-empty (`release.yml` guard; snapshots still publish) - see
