@@ -14,22 +14,44 @@ A high level summary of noteworthy changes in each version.
 
 ## 0.6.0.1
 
-A patch release on the 0.6.0 line: two correctness fixes, and dependency moves past newly published advisories. No API change; committed offsets and configuration carry over from 0.6.0.0 unchanged.
+A patch release on the 0.6.0 line: it runs on kafka-clients 4.4.0, three correctness fixes, and dependency moves past newly published advisories. No API change; committed offsets and configuration carry over from 0.6.0.0 unchanged.
+
+### Improvements
+
+- **Runs on kafka-clients 4.4.0.** 0.6.0.0 failed on it with `NoClassDefFoundError`, because Kafka 4.4 moved two internal classes Parallel Consumer used; it now depends on neither ([#542](https://github.com/astubbs/parallel-consumer/pull/542); [#539](https://github.com/astubbs/parallel-consumer/issues/539)).
+
+  What that claim covers: the jar is still built once, against kafka-clients 3.9.2. The unit and integration suites pass on 4.4.0, both recompiled against it and running the 3.9.2-built jar unchanged, on CI lanes that do not yet block a merge. The chaos, performance and Lincheck suites have not been run on Kafka 4, and kafka-clients versions other than 3.9.2 and 4.4.0 are untested. This is not the Kafka 4 baseline release; that is the 0.7 line ([#53](https://github.com/astubbs/parallel-consumer/pull/53)).
 
 ### Fixes
 
 - **Under `KEY` or `PARTITION` ordering, one key could run on two threads at once after a rebalance** that revoked a partition and handed it straight back while a record was still processing. The re-delivered record now waits for the running one; `UNORDERED` is unchanged ([#517](https://github.com/astubbs/parallel-consumer/pull/517); [#178](https://github.com/astubbs/parallel-consumer/issues/178), upstream [#843](https://github.com/confluentinc/parallel-consumer/issues/843)).
 - **`RecordContext.getLastFailureReason()` returned `null` before a record's first failure**, so a user function calling `.map` or `.orElse` on it threw `NullPointerException` on first delivery. It is now `Optional.empty()`, as its type always said ([#543](https://github.com/astubbs/parallel-consumer/pull/543); [#533](https://github.com/astubbs/parallel-consumer/issues/533)).
+- **An `Error` on the control or broker-poll thread now fails the consumer loudly** - logged, recorded as the failure reason, and closed - instead of leaving it RUNNING and consuming nothing until `close()` rethrew it; a commit waiting on the poll thread no longer hangs ([#542](https://github.com/astubbs/parallel-consumer/pull/542); [#539](https://github.com/astubbs/parallel-consumer/issues/539)).
 
 ### Dependencies
 
-- Dependency moves on the published classpath, most of them past advisories the whole-tree audit reports: Guava 33.6.0 → 33.8.0 (Reactor, Vert.x and Mutiny modules), snappy-java 1.1.10.8 → 1.1.10.12, zstd-jni 1.5.7-12 → 1.5.7-23 and lz4-java 1.11.2 → 1.11.4 (core), and Vert.x 4.5.31 → 4.5.36 ([#520](https://github.com/astubbs/parallel-consumer/pull/520), [#528](https://github.com/astubbs/parallel-consumer/pull/528), [#532](https://github.com/astubbs/parallel-consumer/pull/532), [#544](https://github.com/astubbs/parallel-consumer/pull/544)).
-- Netty is no longer pinned through `netty-bom`: Vert.x 4.5.36 resolves 4.1.140.Final on its own, past the advisory the 0.6.0.0 pin answered. This reaches users of `parallel-consumer-vertx` transitively ([#544](https://github.com/astubbs/parallel-consumer/pull/544)).
-- The unpublished examples move Jackson 2.18.10 → 2.18.12, past three advisories ([#544](https://github.com/astubbs/parallel-consumer/pull/544)).
+- Dependency moves on the published classpath, most of them past advisories the whole-tree audit reports: Guava 33.6.0 → 33.8.0 (Reactor, Vert.x and Mutiny modules), snappy-java 1.1.10.8 → 1.1.10.12, zstd-jni 1.5.7-12 → 1.6.0-2 and lz4-java 1.11.2 → 1.11.4 (core), and Vert.x 4.5.31 → 4.5.37 ([#520](https://github.com/astubbs/parallel-consumer/pull/520), [#528](https://github.com/astubbs/parallel-consumer/pull/528), [#532](https://github.com/astubbs/parallel-consumer/pull/532), [#544](https://github.com/astubbs/parallel-consumer/pull/544), [#557](https://github.com/astubbs/parallel-consumer/pull/557)).
+- zstd-jni 1.6.0-2 clears four advisories that need a zstd dictionary or a compression context shared between threads, neither of which Parallel Consumer uses; there is no fix on the 1.5.7 line ([#557](https://github.com/astubbs/parallel-consumer/pull/557)).
+- Netty is no longer pinned through `netty-bom`: Vert.x 4.5.37 resolves 4.1.142.Final on its own, past the advisories the 0.6.0.0 pin answered and those published since. This reaches users of `parallel-consumer-vertx` transitively ([#544](https://github.com/astubbs/parallel-consumer/pull/544), [#557](https://github.com/astubbs/parallel-consumer/pull/557)).
+- The unpublished examples move Jackson 2.18.10 → 2.18.13, past five advisories ([#544](https://github.com/astubbs/parallel-consumer/pull/544), [#557](https://github.com/astubbs/parallel-consumer/pull/557)).
+
+### Known issues
+
+The whole-tree advisory audit still reports these at this release. None is excluded from it.
+
+- **Four advisories against Kafka 3.9.2 have no 3.9 fix.** CVE-2026-111115 and CVE-2026-116593 are against `kafka-clients` 3.9.2, which this release is built against; CVE-2026-111496 and CVE-2026-111551 are against `kafka-streams` 3.9.2, used only by the unpublished streams example. All four are fixed only in Kafka 4.2.2, 4.3.2 and 4.4.0, and 3.9.2 is the newest 3.9 release.
+  - By our reading none is reached through Parallel Consumer's own code: CVE-2026-116593 is a Kafka Connect REST endpoint, CVE-2026-111496 and CVE-2026-111551 are Kafka Streams and `ListDeserializer`, and CVE-2026-111115 needs a hostile broker.
+  - To clear them, run kafka-clients 4.4.0, which this release runs on (see Improvements above for what that has been tested with).
+- **Two Jackson 2.18.13 advisories, in the unpublished examples only.** CVE-2026-142546 (`jackson-databind`) and CVE-2026-142547 (`jackson-core`) have no 2.18.x fix; 2.18.13 is the newest 2.18 release.
+- **One low-severity advisory against Vert.x 4.5.37.** CVE-2026-150090 (CVSS 2.0, link following) is reported against `vertx-core` 4.5.37, which `parallel-consumer-vertx` depends on; no Vert.x 4.5 release fixing it has been found.
 
 ### Known limitations
 
 - Everything under **Known limitations** in 0.6.0.0 below still applies: this release changes none of it.
+
+### Build & CI
+
+- **Kafka 4.4 compatibility lanes**, not yet blocking a merge: the unit and integration suites recompiled against kafka-clients 4.4.0, and the jar built on 3.9.2 run unchanged against the 4.4.0 client - the configuration a Kafka 4 user is actually in. Run against `master` before the fix, the second kind fails with the `NoClassDefFoundError` 0.6.0.0 shipped with ([#542](https://github.com/astubbs/parallel-consumer/pull/542)).
 
 ## 0.6.0.0
 
