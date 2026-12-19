@@ -382,11 +382,10 @@ RESIDUE_EXPECTED_ERE='Copyright \(C\).*Confluent|Confluent, Inc|confluentinc'
 # `substring|why` - occurrences a human has already decided to keep, named individually so they read
 # as decisions rather than as noise the report failed to classify. Justify every addition here.
 #
-#   confluentinc/cp-kafka   the LIVE integration-test broker image. Swapping it for another vendor's
-#                           image is a testing-infrastructure change with its own risk, tracked
-#                           separately; bundling it into a mechanical rename would put the
-#                           integration suite at risk inside a refactor.
-RESIDUE_KNOWN='confluentinc/cp-kafka|the live integration-test broker image, tracked separately - not part of a mechanical rename'
+#   confluentinc/cp-kafka   the integration-test broker image until astubbs#290 moved the suite to
+#                           apache/kafka. It survives in dated records and calibration javadoc that
+#                           describe runs on that image, which a mechanical rename must not rewrite.
+RESIDUE_KNOWN='confluentinc/cp-kafka|the former integration-test broker image, named in records of runs on it - not part of a mechanical rename'
 
 # TWO LISTS, AND THEY ARE NOT THE SAME LIST. Conflating them is how a generated file gets quietly
 # excused from the check that would have caught it being stale.
