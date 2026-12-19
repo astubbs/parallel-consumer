@@ -1498,7 +1498,7 @@ real status on this fork. Please raise new issues here rather than upstream - se
 * Client side
 ** JDK 8, except for the Mutiny module - see <<java-version-per-module>> below
 ** SLF4J
-** Apache Kafka (AK) Client libraries 2.5
+** Apache Kafka (AK) client library, `kafka-clients` - see <<kafka-client-version>> below for which versions are tested
 ** Supports all features of the AK client (e.g. security setups, schema registry etc)
 ** For use with Streams, see <<streams-usage>> section
 ** For use with Connect:
@@ -1533,6 +1533,25 @@ Most modules run on Java 8. The Mutiny module does not, because SmallRye Mutiny 
 WARNING: Adding `parallel-consumer-mutiny` to a Java 8 or Java 11 application will build without complaint and then fail at runtime with an `UnsupportedClassVersionError`, because its SmallRye Mutiny dependency is compiled for Java 17.
 Maven cannot warn you about this, so check the table before picking the module.
 The other modules are unaffected, and using them does not pull Mutiny in.
+
+[[kafka-client-version]]
+=== Kafka Client Version
+
+The published jar is built once, against `kafka-clients` 3.9.2, which it brings in transitively; an application that declares a newer `kafka-clients` runs that same jar on it.
+The "as published" CI lanes test exactly that: they run the 3.9.2-built classes, without recompiling, with a different `kafka-clients` on the classpath.
+
+|===
+| `kafka-clients` | Status
+
+| 3.9.2
+| Built against. Every required CI suite runs on it.
+
+| 4.4.0
+| Tested on CI, on lanes that do not yet block a merge: the unit and integration suites pass, both recompiled against 4.4.0 and as published. The chaos, performance and Lincheck suites have not been run on it.
+
+|===
+
+Any other version is untested, older clients included: CI runs nothing on them, and no claim is made that they work.
 
 === Module maturity
 
