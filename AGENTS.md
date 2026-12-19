@@ -539,7 +539,8 @@ Nothing lints commit messages, so all of this is on you.
   (e.g. `gh pr create -R astubbs/parallel-consumer --body-file`), so base the body on it and resolve
   every box: check it `[x]`, or mark it `N/A - <reason>`. The `repo: hygiene` gate fails a
   human-authored PR when the checklist is missing entirely *or* any box is left unchecked without an
-  `N/A`, so dropping the template is not a bypass. Only real bot authors are exempt.
+  `N/A` you wrote - the template's own "or `N/A - <reason>`" offer does not count - so neither
+  dropping the template nor leaving a box untouched is a bypass. Only real bot authors are exempt.
 - **Ask for the automated review when the PR is ready - it does not run on push.** Two routes, and
   they are not interchangeable: comment **`@claude review this`** when you want findings that
   mechanically block the merge (only that route can open inline review threads), or dispatch
