@@ -1,7 +1,7 @@
 # PR builds:
 #   Default Kafka version (3.9.1) split into unit, integration, and performance
-#   suites in parallel for fast feedback, plus an experimental Kafka 4.x
-#   compatibility check.
+#   suites in parallel for fast feedback, plus Kafka 4.x compatibility lanes
+#   that gate like the 3.9 ones.
 #
 # Push builds (master):
 #   Single full build on default Kafka version (3.9.1) to gate SNAPSHOT publishing.
@@ -565,8 +565,9 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
 
   # Kafka 4.x compatibility check: the unit and integration suites, compiled and run against kafka-clients 4.x
-  # and a Kafka 4 broker. Non-blocking (continue-on-error) while it settles; promote it to required checks
-  # once it has a green record - that is a master-ruleset edit plus deleting `continue-on-error` below.
+  # and a Kafka 4 broker. GATING, like the 3.9 lanes: no `continue-on-error`, and all five contexts belong
+  # in the master ruleset's required checks. They were advisory while astubbs#542 built them; docs/ci.md,
+  # "Which checks are required", owns the promotion and the five names.
   #
   # THREE JOBS, MIRRORING THE 3.9 LANES IN THE `test` MATRIX ABOVE, and through the same two scripts - so
   # the 4.x lanes select exactly the tests the 3.9 lanes do and cannot drift from them. It used to be one
@@ -617,7 +618,6 @@ jobs:
     name: "${{ matrix.name }}"
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.timeout }}
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-java@v5

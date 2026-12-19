@@ -30,5 +30,5 @@ was a report from one, on 4.4.0. That broke only because main code reached into 
 `org.apache.kafka.common.utils` package, which 4.4.0 reorganised; the fix replaced both classes, and
 `ArchitectureTest.noDependencyOnKafkaInternalUtils` now fails on any new dependency there (`Time` is
 exempt). It is a guard on one package, not a compatibility claim. The same PR switched `test-kafka-compat`
-back on, pinned to 4.4.0 and non-blocking, after migrating the test code to forms that compile against
-3.9 and 4.x alike - so the suite now runs against 4.x on every PR, ahead of the 0.7.x move itself.
+back on, pinned to 4.4.0 (non-blocking then, required checks since), after migrating the test code to
+forms that compile against 3.9 and 4.x alike - so the suite now runs against 4.x on every PR, ahead of the 0.7.x move itself.
