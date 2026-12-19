@@ -185,7 +185,7 @@
         <dependency>
             <groupId>org.jetbrains.lincheck</groupId>
             <artifactId>lincheck</artifactId>
-            <version>3.7</version>
+            <version>4.0</version>
             <scope>test</scope>
         </dependency>
         <!-- ASM core, pinned FORWARD to match the asm-commons/asm-util/asm-analysis 9.9.1 that Lincheck
