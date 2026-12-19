@@ -1,0 +1,85 @@
+# Copyright (C) 2026 Antony Stubbs and contributors
+
+name: human LGTM gate
+
+# THE HUMAN HALF OF THE REVIEW GATE. It asserts one thing: the repository owner has left a review
+# saying `lgtm`. What satisfies it, and why, is owned by bin/check-human-lgtm.sh and docs/ci.md
+# ("The second required check: `review: human LGTM`"). Nothing in this file changes that rule; it
+# changes only WHEN the rule is asked.
+#
+# THE JOB NAME `review: human LGTM` IS AN API. It is a required status check in the master ruleset,
+# matched by context name and the GitHub Actions app - not by workflow file - which is why moving
+# the job here from claude-code-review.yml owes no ruleset edit. Rename the job and the ruleset
+# silently stops being satisfied by anything.
+#
+# IT RUNS ON `pull_request` ONLY, AND human-lgtm-reask.yml RE-RUNS IT WHEN A REVIEW LANDS. On the
+# normal flow the last push comes BEFORE the owner reviews, so this run's first verdict is red; the
+# review then re-runs this same run, which reads the reviews again and reports into the same check
+# suite, so there is only ever one verdict. A second run of this job on `pull_request_review` was
+# tried and refuted on astubbs/parallel-consumer#558: it produced a second verdict in a second
+# suite, and the stale red one kept the PR blocked. human-lgtm-reask.yml's header has the evidence.
+#
+# WHY THIS FILE IS SEPARATE FROM claude-code-review.yml. Re-running a whole run of this workflow
+# re-runs exactly this check and nothing else, so the re-ask needs no job lookup. In
+# claude-code-review.yml it would have re-run `claude-review` as well.
+#
+# NO `concurrency` GROUP, ON PURPOSE. A run that only reads the API for five seconds gains nothing
+# from being cancelled, and a per-PR `cancel-in-progress` group would let a re-run of an older
+# head's run cancel the current head's run - leaving a cancelled verdict on the required check.
+#
+# NO `if:` ON THE JOB, ANYWHERE, ON PURPOSE. A job skipped by a condition reports success to a
+# required check. Every event this file triggers on must run the check in full.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+jobs:
+  human-lgtm:
+    name: "review: human LGTM"
+    # NO BOT EXEMPTION, UNLIKE `claude-review`, AND THAT ASYMMETRY IS THE POINT. The two jobs assert
+    # different things: a bot-raised PR genuinely does not need an AUTOMATED review, but it is still
+    # a change going in, and the requirement here is "I review everything myself". Dependabot
+    # included - a dependency bump is exactly where a human should look.
+    #
+    # Having no guard also removes a whole bug class rather than fixing it. `github.event.sender`
+    # is the event ACTOR, not the PR author, so a human PR synchronized or reopened by a bot
+    # would have skipped this job, and a SKIPPED job satisfies a required check. No guard at all
+    # means there is nothing to skip.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Read-only. This job posts nothing; the write scope the re-ask needs is in human-lgtm-reask.yml,
+    # in a job that checks nothing out.
+    permissions:
+      contents: read
+      pull-requests: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Ahead of the gate it protects.
+      - name: Self-test the human-LGTM check
+        run: bash bin/test-check-human-lgtm.sh
+
+      - name: Assert the repository owner has left an LGTM
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          # Never read the review from the event payload: the check asks the API for every review
+          # as it stands now, which is what makes a re-run after a review (human-lgtm-reask.yml)
+          # judge all of them, including edits and dismissals since.
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          # THE REVIEWS ENDPOINT, NOT THE COMMENTS ONE - that is the rule, not an
+          # implementation detail: an "lgtm" typed into the ordinary comment box is not the
+          # deliberate act this asks for. The endpoint gives that distinction for free.
+          #
+          # The JSON goes to the script whole and the script filters it with jq, so no
+          # marker or per-run token is needed: filtering on .user.login before any text is
+          # read means a stranger's body cannot be attributed to the owner.
+          gh api "repos/$REPO/pulls/$PR_NUMBER/reviews" --paginate \
+            | bash bin/check-human-lgtm.sh

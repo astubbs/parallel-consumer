@@ -353,7 +353,9 @@ Their filenames do not distinguish them well - `claude-code-review.yml` is the o
   invokes no Claude and costs nothing, and asserts exactly one thing - stated once, under
   ["The gate asks..."](#the-gate-asks-has-this-pr-been-reviewed-not-was-every-commit-reviewed)
   below, and deliberately not repeated here. It produces the required check `claude-review`, so
-  the job name is an API here as it is in `repo-hygiene.yml`.
+  the job name is an API here as it is in `repo-hygiene.yml`. The gate's human half,
+  `review: human LGTM`, is a separate file, `human-lgtm.yml` - see
+  ["The second required check"](#the-second-required-check-review-human-lgtm).
 - **`claude-code-review-dispatch.yml`** - the **dispatched reviewer**, `workflow_dispatch` only.
   It carries the packaged review procedure, the tool allowlist and the review instructions, and
   takes an optional `focus` steer. It cannot open inline review comments. See "The automated
@@ -943,7 +945,8 @@ reading a green tick as a review:
 The remedy for 2 is one change, recorded in
 [`docs/inflight/ci-review-agent.md`](inflight/ci-review-agent.md): have the reviewer raise a check
 run on the exact SHA it reviewed, and gate on that rather than on comment metadata. That would
-also retire the `refresh-gate` jobs and the last `actions: write` in the review system.
+also retire the `refresh-gate` jobs and their `actions: write`. (`human-lgtm-reask.yml` holds the same
+scope for the human half, under the same no-checkout rule, and would not be retired by it.)
 
 It is a guard against the action failing quietly, not against somebody who wants to get around
 it. **Do not disable it to get a green check.**
@@ -1045,6 +1048,38 @@ It is deliberately a second job rather than a second step in `claude-review`, so
 *which* half is missing without opening anything - and so `claude-review`, a required check matched by
 name in the master ruleset, did not have to be renamed. It is **not head-sensitive**, matching the
 automated half: an LGTM on any commit counts for the whole PR, permanently.
+
+**A review re-runs it, so nobody re-runs it by hand.** The check itself runs on `pull_request` only,
+in its own workflow, `human-lgtm.yml` - so on the normal flow it is evaluated at the last push,
+*before* the owner reviews, and starts red. `human-lgtm-reask.yml` triggers on `pull_request_review`
+(submitted, edited, dismissed), finds the newest `pull_request` run of the gate that names the PR at
+its head, waits for it if it is still running, and re-runs it through the Actions API. The re-run
+reads every review afresh and reports into the **same check suite**, so the PR only ever carries one
+`review: human LGTM` verdict. This changes **when** the rule is asked, never **what** satisfies it:
+
+- An LGTM **edited out** of a review turns the check red on the re-run.
+- A **dismissal** re-runs it but leaves it green if the dismissed review's body says lgtm - the rule
+  ignores review state on purpose (`bin/check-human-lgtm.sh`'s header says why), and the self-test
+  pins both cases.
+- The re-ask job holds `actions: write`, so it **checks nothing out** and runs only `gh api` and
+  `jq`. On a **fork PR** the review event's token is read-only and the job refuses a fork head
+  anyway, so its own check goes red and the gate keeps its push-time verdict - fail closed, the same
+  as before the job existed.
+- When it cannot re-run (no gate run for the head, a run that never finishes, GitHub refusing), its
+  own check, `human LGTM: re-ask on review`, goes red and says why. It is not a required check.
+- **Refuted, do not retry: a second run of the gate on `pull_request_review`.** The first revision
+  of astubbs/parallel-consumer#558 did that, on the documented claim that required checks read only
+  the newest check suite per workflow. Observed on 2026-12-19: the review produced a passing check in
+  a new `pull_request_review` suite, the `pull_request` suite's failing one stayed listed beside it,
+  and the PR stayed `BLOCKED` until the old run was re-run. A suite per event, a verdict per suite.
+- **Why not a trigger on `claude-code-review.yml`**: a review event would re-run `claude-review` too,
+  whose bot exemption skips it when `claude[bot]` submits a review - and a skipped job reports success
+  to a required check. The gate also lives in its own file so that re-running a whole run re-runs
+  only this check. `human-lgtm.yml`'s header carries the reasoning, and why the job has no `if:` and
+  no `concurrency` group.
+
+Moving the job between workflow files owed **no ruleset edit**: the ruleset matches the context name
+and the GitHub Actions app, not the file.
 
 ## Codecov
 

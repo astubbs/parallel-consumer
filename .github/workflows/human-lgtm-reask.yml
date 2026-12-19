@@ -1,0 +1,127 @@
+# Copyright (C) 2026 Antony Stubbs and contributors
+
+name: human LGTM re-ask
+
+# RE-ASKS `review: human LGTM` WHEN A REVIEW LANDS, BY RE-RUNNING THE GATE'S OWN RUN. It judges
+# nothing itself: the verdict is still produced only by human-lgtm.yml, by the same script, on the
+# same `pull_request` run. This workflow just makes that run ask again after the owner reviews, so
+# nobody has to re-run it by hand.
+#
+# WHY A RE-RUN, AND NOT A SECOND RUN OF THE GATE ON `pull_request_review`. The second run was tried
+# first (astubbs/parallel-consumer#558, first revision) on the documented claim that required checks
+# read only the newest check suite per workflow. Observed on that PR on 2026-12-19: the owner's
+# review produced a passing `review: human LGTM` in a new `pull_request_review` suite (run
+# 50411596513), the `pull_request` suite's failing one (run 50405648534) stayed listed beside it, and
+# the PR stayed BLOCKED on the stale red. The two events keep two verdicts under one required name,
+# and the old one is never replaced. A re-run reports into the SAME suite, so there is only ever one
+# verdict - the hand-run re-run this automates was always what cleared it.
+#
+# WHY A WORKFLOW OF ITS OWN. Its trigger cannot live in human-lgtm.yml: any job there runs on every
+# event the file triggers on, so the gate job would run on the review event too (the two-verdict
+# problem again), or be skipped by an `if:` - and a skipped job reports success to a required check.
+# And this job's name must not be `review: human LGTM`, for the same reason.
+#
+# SAFE WITH `actions: write` BECAUSE IT RUNS NOTHING FROM THE PR. No checkout, no script from the
+# tree: the step is `gh api` and `jq` against the API, with the PR number and repo passed through
+# `env`, never spliced into the script. The workflow file itself comes from the PR's merge ref on
+# this event, but only for a same-repo PR, whose author can already push workflows that hold this
+# scope; a fork PR's review event gets a read-only token, so the re-run is refused, this check goes
+# red, and the gate stays as it was - fail closed, the same as before this file existed. The step
+# also refuses a fork head explicitly, so enabling write tokens for forks would not change that.
+#
+# What the gate then concludes is the gate's business: an lgtm edited out goes red on the re-run,
+# and a dismissed lgtm stays green, because bin/check-human-lgtm.sh ignores review state on purpose.
+
+on:
+  # submitted - the normal case. edited - an lgtm edited out must turn the gate red again.
+  # dismissed - re-asked so the verdict reflects the reviews as they stand (it stays green; see above).
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+# Two reviews in quick succession: the newer job wins and does the one re-run, and it waits for any
+# re-run still in flight first (see the step), so the re-run that counts always reads both reviews.
+concurrency:
+  group: human-lgtm-reask-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  reask:
+    # NOT `review: human LGTM`. A job of that name here would be a second verdict - see the header.
+    name: "human LGTM: re-ask on review"
+    runs-on: ubuntu-latest
+    # The wait below is bounded at ten minutes; the gate it waits on times out at five.
+    timeout-minutes: 15
+    permissions:
+      # To list the gate's runs and re-run one. The whole reason this job exists.
+      actions: write
+      # To read the PR's head SHA and head repository.
+      pull-requests: read
+    steps:
+      # bin/test-human-lgtm-reask.mjs runs this exact block against a stub `gh`, found by this step
+      # name - rename it in both places.
+      - name: Re-run the human LGTM gate so it reads this review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          POLL_SECONDS: "10"
+          POLL_TRIES: "60"
+        run: |
+          set -euo pipefail
+
+          pr_json=$(gh api "repos/$REPO/pulls/$PR")
+          head_sha=$(jq -r '.head.sha' <<<"$pr_json")
+          head_repo=$(jq -r '.head.repo.full_name // ""' <<<"$pr_json")
+
+          # A security boundary, stated rather than left to the token: a fork PR is not re-run.
+          if [ "$head_repo" != "$REPO" ]; then
+            echo "::error::PR #$PR's head is in '${head_repo:-<deleted fork>}', not $REPO." \
+                 "A fork PR's gate is not re-run on review; push again or re-run it by hand."
+            exit 1
+          fi
+
+          # The NEWEST `pull_request` run of the gate for this head that names this PR. Newest by
+          # run_number, not list order, which is undocumented. Named-PR because one head can back
+          # two PRs, and re-running the other one's gate would leave this one red. No fallback to an
+          # unassociated run, for the same reason: a wrong re-run reads as a right one.
+          newest_gate_run() {
+            gh api "repos/$REPO/actions/workflows/human-lgtm.yml/runs?head_sha=$head_sha&event=pull_request&per_page=100" \
+              | jq -r --arg pr "$PR" '($pr | tonumber) as $n
+                  | [.workflow_runs[] | select(any(.pull_requests[]?; .number == $n))]
+                  | max_by(.run_number)
+                  | if . == null then "" else "\(.id) \(.status)" end'
+          }
+
+          # A run still in progress cannot be re-run (GitHub refuses), and it may have read the
+          # reviews before this one landed - so wait for it to finish, then re-run it anyway. That
+          # also covers a re-run started by an earlier review whose job this one cancelled.
+          tries=0
+          while :; do
+            line=$(newest_gate_run)
+            run_id=${line%% *}
+            status=${line#* }
+            if [ -z "$run_id" ]; then
+              echo "::error::No human-lgtm.yml pull_request run for PR #$PR at $head_sha, so there" \
+                   "is nothing to re-run. A PR last pushed before human-lgtm.yml existed has its" \
+                   "gate in claude-code-review.yml; push once more to move it."
+              exit 1
+            fi
+            [ "$status" = completed ] && break
+            tries=$((tries + 1))
+            if [ "$tries" -ge "$POLL_TRIES" ]; then
+              echo "::error::Gate run $run_id is still '$status' after $((POLL_TRIES * POLL_SECONDS))s;" \
+                   "not re-running it. Re-run it by hand once it finishes."
+              exit 1
+            fi
+            echo "Gate run $run_id is '$status'; waiting ${POLL_SECONDS}s for it to finish."
+            sleep "$POLL_SECONDS"
+          done
+
+          echo "Re-running gate run $run_id for PR #$PR at $head_sha."
+          if ! gh api -X POST "repos/$REPO/actions/runs/$run_id/rerun" >/dev/null; then
+            echo "::error::GitHub refused to re-run gate run $run_id; the check keeps its old verdict." \
+                 "Re-run it by hand."
+            exit 1
+          fi

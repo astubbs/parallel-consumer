@@ -39,6 +39,14 @@ check "owner lgtm among other reviews"  0 '[{"user":{"login":"someone"},"body":"
 check "empty stdin cannot be scanned"   2 ''
 check "two pages, lgtm on the second" 0 '[{"user":{"login":"x"},"body":"no"}] [{"user":{"login":"astubbs"},"body":"lgtm"}]'
 
+# The two cases the `pull_request_review` trigger in .github/workflows/human-lgtm.yml re-asks on.
+# The API returns a review's CURRENT body, so an lgtm edited out is simply absent - the check must
+# go red on the re-run. A dismissal changes only the STATE, which the rule deliberately ignores
+# (see the script's header), so it must stay green: pinned here so a re-run on dismissal cannot
+# quietly start un-stamping PRs.
+check "lgtm edited out of the review"   1 '[{"user":{"login":"astubbs"},"state":"COMMENTED","body":"nearly - one more thing"}]'
+check "dismissed lgtm still counts"     0 '[{"user":{"login":"astubbs"},"state":"DISMISSED","body":"lgtm"}]'
+
 # The negative control that matters: prove the check can actually fail. A gate that has never
 # failed proves nothing (bin/AGENTS.md).
 if "$SCRIPT" <<<'[{"user":{"login":"astubbs"},"body":"lgtm"}]' >/dev/null 2>&1 &&
