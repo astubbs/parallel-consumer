@@ -219,6 +219,18 @@ public abstract class BrokerIntegrationTest<K, V> {
         return kafkaContainer.getContainerInfo().getConfig().getImage();
     }
 
+    private static final Pattern BROKER_REPORTED_VERSION = Pattern.compile("Kafka version: (\\S+)");
+
+    /**
+     * The Kafka release the running broker process announced at startup - the line Kafka's own
+     * {@code AppInfoParser} logs, read from the container's output - or {@code null} if it has not logged one.
+     * This is the process speaking, not a label: an image tag can be re-pointed or mirrored.
+     */
+    static String runningBrokerReportedKafkaVersion() {
+        var matcher = BROKER_REPORTED_VERSION.matcher(kafkaContainer.getLogs());
+        return matcher.find() ? matcher.group(1) : null;
+    }
+
     static {
         kafkaContainer.start();
     }

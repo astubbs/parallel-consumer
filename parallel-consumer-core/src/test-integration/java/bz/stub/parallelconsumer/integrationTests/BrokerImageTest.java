@@ -69,19 +69,20 @@ class BrokerImageTest extends BrokerIntegrationTest<String, String> {
      * release it speaks. A tag is a mutable label - {@code apache/kafka:3.9.2} can be re-pointed locally, or
      * served by a mirror - so every check above ultimately trusts a name. This one asks the process.
      * <p>
-     * Only {@code major.minor} is observable: {@code inter.broker.protocol.version} carries no patch
-     * component, so this cannot catch a wrong patch release. It is deliberately the weaker assertion on a
-     * stronger source, and it pairs with - rather than replaces - the Docker inspect above.
+     * <b>Read from the version the broker logs at startup, not from a broker config.</b> The first version of
+     * this test read {@code inter.broker.protocol.version}, which Kafka 4 removed along with ZooKeeper - so on
+     * the 4.x lanes the config came back absent and the test died with a NullPointerException instead of
+     * asserting anything. That config also carried no patch component; the startup line does, so this now
+     * pins the exact release, which the old check could not.
      */
     @Test
     void theRunningBrokerReportsTheClientsKafkaRelease() {
-        String[] client = kafkaClientsVersion().split("-")[0].split("\\.");
-        String clientMajorMinor = client[0] + "." + client[1];
+        String clientVersion = kafkaClientsVersion().split("-")[0];
 
-        assertThat(describeTheRunningBroker().get("inter.broker.protocol.version").value())
-                .as("the broker's OWN reported protocol version must match the client's release. A tag can be " +
+        assertThat(runningBrokerReportedKafkaVersion())
+                .as("the broker's OWN reported Kafka version must match the client's release. A tag can be " +
                         "re-pointed or mirrored; this asks the running process instead of trusting its label")
-                .startsWith(clientMajorMinor);
+                .isEqualTo(clientVersion);
     }
 
     /**
