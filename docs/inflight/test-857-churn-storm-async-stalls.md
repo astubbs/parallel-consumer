@@ -812,3 +812,55 @@ reporting defect
 records, reproduced here rather than newly found.
 
 **Recorded, not diagnosed.**
+
+## Sighting, 2026-12-19 - the outer wait again, on the first run against the `apache/kafka` broker image
+
+<!-- post-merge: checked-begin - names astubbs#290 as the branch the sighting came from, which stays
+     true once that work has landed -->
+`ChaosChurnStormIT.churnStormMeetsSlosAndBalancesLedger` errored after 322.2s on the `Chaos Pain
+Suite 4/4` shard of astubbs/parallel-consumer#290, at head `7d2f216bb` (CI built the merge ref
+`d47a78632`). The failure is the outer Awaitility wait, not a detector:
+
+    failure: ConditionTimeoutException: Condition with alias 'all messages consumed under churn'
+    didn't complete within 5 minutes
+    [chaos-probe] peaks: maxRebalanceDwell=9970ms maxDrainDuration=19802ms
+                         maxLagStagnation=155368ms maxInstanceStall=0ms
+
+**Replay seed `8648786464029030083`**:
+
+    ./mvnw -Pci -pl parallel-consumer-core -am verify -DskipUTs=true \
+      -Dincluded.groups=chaos -Dexcluded.groups= -Dchaos.seed=8648786464029030083
+
+Job: <https://github.com/astubbs/parallel-consumer/actions/runs/50462581632/job/155705555203>.
+
+**Same signature as the two earlier outer-wait sightings** (2026-09-03 and the first 2026-09-08
+entry): `violations (0)`, 47 non-gating `CLASS2_STALL/LAG_STAGNATION` observations over 24
+distinct partitions, one `INSTANCE_BUSY_IN_USER_CODE` observation (instance 0 holding
+`outForProcessing=19` for 150s with all ten workers in user code), and `maxInstanceStall=0ms`. The run
+summary reported `consumed=100712` against the 100000-record target, so as in the 2026-09-08 local
+replay the count counts deliveries and the ledger, not the total, is what fell short. The job ran to
+completion on a normal PR shard, so this is not the cancelled-runner weak evidence of 2026-09-03.
+
+**What is new is the broker, and that is why the cause is OPEN rather than argued away.** This was
+the branch's first CI run after merging master, and the first run of the chaos lane on the
+`apache/kafka` image astubbs#290 introduces (`apache/kafka:3.9.2` for the default `kafka.version`,
+replacing `confluentinc/cp-kafka`). The branch touches no main code - its Java is the broker-image
+derivation in `BrokerIntegrationTest`, a new `BrokerImageTest`, and test utilities - so the product
+is not a suspect; the broker under the test is. Against that: the next head, `6e676c0ba`, a
+one-test change, passed this scenario on the same image in 99.0s (`node bin/inflight.mjs codecov
+test churnStormMeetsSlosAndBalancesLedger`), and this file already records the same signature on
+`cp-kafka` three times. So **image versus pre-existing flake is not established**, and one red plus
+one green on the new image is not a rate.
+
+**The open question, and the experiment that settles it:** replay this seed on both images, same
+tree, same box - `cp-kafka` (the pre-astubbs#290 tree, or this branch with the image derivation
+pointed back) and `apache/kafka:3.9.2` - several times each, since this file's 2026-09-08 local
+replay showed one seed's outcome is not deterministic. Red only on `apache/kafka` points at the
+image; red on both is the per-shard gap `test-per-shard-liveness-has-no-gate.md` owns, with a new
+seed.
+
+The same CI run's `Chaos Pain Suite 3/4` failure is unrelated and infrastructure: the Maven wrapper's
+distribution download got HTTP 429 from Central before any test ran.
+
+**Recorded, not diagnosed.**
+<!-- post-merge: checked-end -->

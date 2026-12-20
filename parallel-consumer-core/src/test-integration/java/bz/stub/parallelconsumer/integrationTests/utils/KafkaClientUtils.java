@@ -33,7 +33,7 @@ import org.awaitility.Awaitility;
 import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.testcontainers.containers.KafkaContainer;
+import org.testcontainers.kafka.KafkaContainer;
 import pl.tlinkowski.unij.api.UniLists;
 
 import java.time.Duration;
@@ -125,8 +125,11 @@ public class KafkaClientUtils implements AutoCloseable {
     private KafkaConsumer<String, String> lastConsumerConstructed;
 
     public KafkaClientUtils(KafkaContainer kafkaContainer) {
-        kafkaContainer.addEnv("KAFKA_transaction_state_log_replication_factor", "1");
-        kafkaContainer.addEnv("KAFKA_transaction_state_log_min_isr", "1");
+        // No broker tuning here. BrokerIntegrationTest starts the singleton container in a static
+        // initialiser, so any addEnv() at this point lands on an already-running broker and does
+        // nothing - which is how the transaction.state.log settings that used to sit here went on
+        // reading as load-bearing long after the container started defaulting them to 1 itself.
+        // Broker config has exactly one owner: BrokerIntegrationTest#createKafkaContainer.
         kafkaContainer.start();
         this.kContainer = kafkaContainer;
     }
