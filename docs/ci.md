@@ -92,6 +92,9 @@ document. This section is the detail behind it.
   job - never `setup-java cache: 'maven'`. The Maven distribution `./mvnw` runs is a second,
   separately keyed cache (`~/.m2/wrapper`), because Central rate-limits its download with HTTP 429;
   the header comment of `maven.yml` owns why it is not a second path on the dependency cache.
+- **`kafka-version-matrix.yml`** - the published jar, run on the latest patch of every Kafka 4.x minor
+  and the newest `kafka-clients`, resolved at run time; weekly, on dispatch, and on PRs that edit it
+  or its lane script. Not required - see ["The Kafka version matrix"](#the-kafka-version-matrix).
 - **`publish.yml`** - publishes to Maven Central on every push to `master`. The pom version is the
   source of truth: `-SNAPSHOT` versions deploy as snapshots, non-snapshot versions deploy as full
   releases (and create a git tag + GitHub release). See [`docs/releasing.md`](releasing.md).
@@ -325,6 +328,7 @@ every other PR) and not after (nothing merges). The live instance of this is
 |---|---|
 | `Mutation Tests (PIT, PR-scoped)` | **Requiring it would be vacuous, and there is now a second, independent reason it must stay out.** *Vacuous:* both steps of the job carry `continue-on-error: true`, so a PIT verdict cannot fail the check whatever the ruleset says. The property worth gating is that the lane could not measure anything, which `bin/ci-mutation-test.sh` signals through its own exit codes rather than by finding survivors; gating that means removing `continue-on-error` first, which is a code change, not a ruleset edit. *Runtime:* PIT is bimodal - about 11 seconds when nothing in scope changed, up to ~20 minutes when it mutates - and a required check blocks the merge until the job it belongs to finishes. A lane whose outcome is deliberately advisory must not gate with its runtime either, which is why it is its own job again rather than steps of `scan: repo` (see ["A required check must not wait on a non-gating lane"](#a-required-check-must-not-wait-on-a-non-gating-lane)) |
 | `deps: whole-tree CVE scan` | **Deliberately not required since 2026-09-09.** A finding must show as a red check without blocking a merge nothing in the PR can fix; the fix is an `excludeVulnerabilityIds` entry with a retirement condition or a dependency change, on its own PR. It came out of `scan: repo` for that reason: a job emits one check, and a step under `continue-on-error` reports green, which hides the finding rather than surfacing it. The scheduled lane in `dependency-audit.yml` still fails on a finding |
+| `kafka matrix: ...` (`kafka-version-matrix.yml`) | Its version list is resolved from Central at run time, so its answer changes when Kafka releases rather than when the tree does - requiring it would let an upstream release block every PR. See ["The Kafka version matrix"](#the-kafka-version-matrix) |
 | `Performance (optional)` | The self-hosted lane is dispatch-only, so this context is never produced on a PR. Requiring it would block every PR permanently |
 | `full build (master)` | Push-only; never produced on a PR |
 | `Analyze (actions)`, `Analyze (java-kotlin)`, `Analyze (python)` | The `CodeQL` aggregate above is already required and covers all three |
@@ -369,7 +373,7 @@ a lane to demote:
   such as `NoSuchMethodError`.
 
 The pinned version is the job's `KAFKA_COMPAT_VERSION`, one place in `maven.yml`; bump it per Kafka
-release.
+release. Every other 4.x minor is the [Kafka version matrix](#the-kafka-version-matrix)'s job.
 
 #### Per-version dependency caches
 
@@ -397,10 +401,39 @@ live from Central on every run, and one timed out on it.
   `dependency-audit.yml`, `perf-baseline.yml` and `quarantine-lane.yml` share - is untouched.
 - **Scope**: a cache saved on a PR is visible to that PR only; one saved on `master` is visible to
   every PR. The compat lanes run on PRs only, so each PR pays for its 4.x set once, on its first run.
+  The `run-on-*` keys are also what the matrix's weekly run on `master` saves, which is how a new PR
+  can start warm for those two lanes.
 - The project's own `SNAPSHOT` jars, installed by the build, are deleted before the save: they are
   rebuilt every run.
 - The repository's 10 GB cache budget is already full of rotating `prepare-deps` entries, so LRU
   eviction applies to these too; an evicted entry is a cold run, not a failure.
+
+#### The Kafka version matrix
+
+**`kafka-version-matrix.yml`** runs the two as-published lanes -
+`bin/ci-built-against-default-run-on-kafka.sh <version> unit` and `... integration` - on the latest
+patch of **every 4.x minor**, plus the newest `kafka-clients` release of any major, deduplicated. The
+gating compat lanes answer for one pinned version; this answers for the rest, because nothing says
+which minor the next moved class (astubbs#539's shape) lands in.
+
+- **Versions are resolved at run time** from `kafka-clients`' `maven-metadata.xml` on Central, so a
+  new patch or minor joins without an edit. The resolve job fails loudly, rather than running an
+  empty or partial matrix, if the metadata cannot be read or holds no 4.x release. The resolved list
+  is in the run's summary.
+- **Jackson for the examples** is resolved per version too: the higher of the examples' pin and the
+  `jackson-databind` that version's `kafka-streams` depends on - what the compat lanes pass by hand
+  for 4.4.0.
+- **The broker** is `apache/kafka:<version>`, from `BrokerIntegrationTest`'s mapping. Each integration
+  job checks Docker Hub for the tag first; **a missing tag fails that job with an error naming it
+  infrastructure**, and the unit half of the same version still runs. A final step prints which
+  `apache/kafka` image actually ran.
+- **Triggers**: weekly (`schedule`), `workflow_dispatch`, and `pull_request` filtered to its own file
+  and the lane script, so an edit to either is tested on its PR. `fail-fast: false`; `max-parallel: 6`
+  so a PR that runs it does not starve the gating lanes of the repo's concurrent-job cap.
+- **Not required, and must not be**: its answer changes when Kafka releases, not when the tree does.
+  A red version is a finding to triage - a linkage error named by
+  `bin/find-linkage-errors-in-test-reports.mjs` is a code incompatibility; a 429, a timeout or a
+  missing image is infrastructure - not a check to fix.
 
 ### The three `claude*` workflows, and which is which
 
