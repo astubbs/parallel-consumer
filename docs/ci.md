@@ -368,6 +368,40 @@ a lane to demote:
   the 4.x client jar on its classpath, and names any test whose recorded failure is a linkage error
   such as `NoSuchMethodError`.
 
+The pinned version is the job's `KAFKA_COMPAT_VERSION`, one place in `maven.yml`; bump it per Kafka
+release.
+
+#### Per-version dependency caches
+
+`prepare-deps` warms the default Kafka's dependency set only, and it is what every PR waits on, so it
+stays that size. A lane that runs on another Kafka version keeps **its own** `~/.m2/repository` cache
+instead, keyed
+
+```
+maven-deps-kafka-<kafka version>-<deps>-<hash of every pom.xml>
+```
+
+restored before the build and saved after a **green** run on a miss of the exact key (a key is
+immutable, so a red run saving a half-resolved set would be read back forever). Before these, every
+compat job resolved `kafka-clients` 4.4.0, Jackson 2.21.7 and the rest - about a hundred artifacts -
+live from Central on every run, and one timed out on it.
+
+- **`<deps>` names the dependency SET, not the job**: `build-unit`, `build-integration`
+  (both integration shards resolve the same set, so they share it), `run-on-unit`,
+  `run-on-integration`. A key shared by a unit and an integration lane would be saved by whichever
+  finished first; if that was the unit lane, the integration lane would hit a subset on every later
+  run, never save, and keep downloading the rest.
+- **The restore falls back** to the same version's older entries (`maven-deps-kafka-<v>-<deps>-`),
+  then to the shared default cache. Same path as the shared cache, so the fallback works and the
+  shared key - whose path list `actions/cache` versions the entry by, and which
+  `dependency-audit.yml`, `perf-baseline.yml` and `quarantine-lane.yml` share - is untouched.
+- **Scope**: a cache saved on a PR is visible to that PR only; one saved on `master` is visible to
+  every PR. The compat lanes run on PRs only, so each PR pays for its 4.x set once, on its first run.
+- The project's own `SNAPSHOT` jars, installed by the build, are deleted before the save: they are
+  rebuilt every run.
+- The repository's 10 GB cache budget is already full of rotating `prepare-deps` entries, so LRU
+  eviction applies to these too; an evicted entry is a cold run, not a failure.
+
 ### The three `claude*` workflows, and which is which
 
 Their filenames do not distinguish them well - `claude-code-review.yml` is the one file that does

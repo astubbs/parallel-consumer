@@ -18,6 +18,9 @@
 #   repository cache: that cache's key is shared with dependency-audit.yml, perf-baseline.yml and
 #   quarantine-lane.yml, and actions/cache matches on the path list, so changing it there would cold-
 #   miss all three.
+#   The Kafka 4.x compat lanes add a THIRD kind: their own dependency cache per Kafka version, so the
+#   4.x set is not resolved from Central every run and prepare-deps stays the default set's size. The
+#   comment on test-kafka-compat says why; docs/ci.md owns the key scheme.
 
 name: CI
 
@@ -613,21 +616,37 @@ jobs:
   # answer under an unchanged tree. Bump it per Kafka release. The Jackson override exists because the
   # examples pin Jackson for kafka-streams 3.9 (see jackson.examples.version in the examples parent), and
   # kafka-streams 4.4 depends on 2.21.7, which the upper-bound enforcer rule rightly refuses to downgrade.
+  #
+  # ITS OWN DEPENDENCY CACHE, PER KAFKA VERSION AND PER DEPENDENCY SET. prepare-deps warms only the
+  # default Kafka's set, so without this every run of these lanes resolved kafka-clients 4.4.0,
+  # Jackson 2.21.7 and the rest live from Central - about a hundred downloads per job, and one lane
+  # timed out on it. Each job restores `maven-deps-kafka-<version>-<deps>-<pom hash>` and saves it
+  # after a green run, so these lanes pay for the 4.x set once and no other job waits on it.
+  # `deps` separates the sets: a unit lane resolves fewer artifacts than an integration one, and a
+  # shared key would let whichever finished first save a subset the other then hits on forever and
+  # never completes. Same path (`~/.m2/repository`) as the shared cache, so the restore-keys fallback
+  # to it works and the shared key's path-list version is untouched. docs/ci.md owns the scheme
+  # ("Per-version dependency caches"); kafka-version-matrix.yml uses the same keys.
   test-kafka-compat:
     if: github.event_name == 'pull_request'
     needs: prepare-deps
+    env:
+      KAFKA_COMPAT_VERSION: "4.4.0"
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: "compat: kafka 4.x - Unit Tests"
             cmd: "bin/ci-unit-test.sh"
+            deps: build-unit
             timeout: 15
           - name: "compat: kafka 4.x - Integration Tests (heavy)"
             cmd: "INTEGRATION_SHARD=heavy bin/ci-integration-test.sh -DforkCount=4 -DreuseForks=true"
+            deps: build-integration
             timeout: 60
           - name: "compat: kafka 4.x - Integration Tests"
             cmd: "INTEGRATION_SHARD=rest bin/ci-integration-test.sh -DforkCount=4 -DreuseForks=true"
+            deps: build-integration
             timeout: 60
           # The two below test a DIFFERENT thing from the three above, and the one users are actually in:
           # the jar is built against the pom's default Kafka and only the test classpath moves to 4.x,
@@ -636,10 +655,12 @@ jobs:
           # astubbs/parallel-consumer#539. The script's header owns the reasoning and proves, from the
           # test reports, that the 4.x client really was on the classpath.
           - name: "compat: built on 3.9, run on kafka 4.x - Unit Tests"
-            cmd: "bin/ci-built-against-default-run-on-kafka.sh 4.4.0 unit"
+            cmd: "bin/ci-built-against-default-run-on-kafka.sh \"$KAFKA_COMPAT_VERSION\" unit"
+            deps: run-on-unit
             timeout: 25
           - name: "compat: built on 3.9, run on kafka 4.x - Integration Tests"
-            cmd: "bin/ci-built-against-default-run-on-kafka.sh 4.4.0 integration -DforkCount=4 -DreuseForks=true"
+            cmd: "bin/ci-built-against-default-run-on-kafka.sh \"$KAFKA_COMPAT_VERSION\" integration -DforkCount=4 -DreuseForks=true"
+            deps: run-on-integration
             timeout: 75
     name: "${{ matrix.name }}"
     runs-on: ubuntu-latest
@@ -650,12 +671,15 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-      - name: Restore Maven cache
+      - name: Restore Maven cache (per Kafka version)
+        id: deps-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}
+          key: maven-deps-kafka-${{ env.KAFKA_COMPAT_VERSION }}-${{ matrix.deps }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
+            maven-deps-kafka-${{ env.KAFKA_COMPAT_VERSION }}-${{ matrix.deps }}-
+            setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}
             setup-java-Linux-x64-maven-
       - name: Restore Maven wrapper distribution
         uses: actions/cache/restore@v4
@@ -663,7 +687,19 @@ jobs:
           path: ~/.m2/wrapper
           key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - name: Build and Test (Kafka 4.x)
-        run: ${{ matrix.cmd }} -Dkafka.version=4.4.0 -Djackson.examples.version=2.21.7
+        run: ${{ matrix.cmd }} -Dkafka.version="$KAFKA_COMPAT_VERSION" -Djackson.examples.version=2.21.7
+      # Only after a green run, so the entry holds everything the lane resolved; only on a miss of the
+      # exact key, because a cache key is immutable. This project's own SNAPSHOT jars, which the
+      # build just installed, are dropped first: they are rebuilt every run and would only stale.
+      - name: Drop this project's own SNAPSHOT jars before saving
+        if: success() && steps.deps-cache.outputs.cache-hit != 'true'
+        run: rm -rf ~/.m2/repository/bz/stub/parallelconsumer
+      - name: Save Maven cache (per Kafka version)
+        if: success() && steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.m2/repository
+          key: maven-deps-kafka-${{ env.KAFKA_COMPAT_VERSION }}-${{ matrix.deps }}-${{ hashFiles('**/pom.xml') }}
       # Same inert-`**` fix as the `test` matrix upload, whose step comment carries the reasoning.
       - name: Collect jacoco report files for Codecov
         if: always()
