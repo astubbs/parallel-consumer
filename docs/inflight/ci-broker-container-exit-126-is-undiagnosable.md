@@ -43,6 +43,12 @@ anything else; finding it settles the diagnosis without reading a stack trace.
 `BrokerIntegrationTest.<clinit>`, one class failing slowly and the rest instantly. The control arm
 held - that lane had passed on the PR's previous head, and the delta was one merge of master whose
 only executable files were unrelated to the broker or the lane. Re-run of the failed job only.
+astubbs/parallel-consumer#562, 2026-12-21, `kafka matrix: built on default, run on 4.4.0 -
+integration` (run 50699758927, job 156445802441): the same `Text file busy` then exit 126, the first
+sighting on the `apache/kafka` image (`apache/kafka:4.4.0`) - so the image switch did not remove it.
+`LoadTest` took the `ExceptionInInitializerError` and 24 more errored instantly with
+`NoClassDefFound`. Control arm: the same leg passed 259/0 on the PR's previous head, as did the
+compat lane running the same classes on 4.4.0, and that head's delta was a copyright line.
 Add a line here rather than a count: what matters is which PRs and which heads, not how many.
 <!-- post-merge: checked-end --> Exit **126** is "command cannot execute", so the broker's entrypoint never ran - a
 Docker/runner-level fault, not a Kafka configuration or product problem, and the wait-strategy
