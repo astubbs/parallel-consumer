@@ -25,7 +25,7 @@
              CVE-2026-147423, CVE-2026-147426, CVE-2026-147427 and CVE-2026-147431, all reported
              against 4.1.140.Final in netty-buffer, netty-handler, netty-codec-http and
              netty-codec-http2. -->
-        <vertx.version>4.5.37</vertx.version>
+        <vertx.version>4.5.38</vertx.version>
     </properties>
 
     <dependencies>
