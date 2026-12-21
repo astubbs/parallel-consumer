@@ -155,17 +155,23 @@ test_layers:
     proves: >-
       The jar built against the pom's default kafka-clients (3.9.2) loads and passes the unit and
       integration suites on kafka-clients 4.4.0, run unchanged - and, separately, that the source
-      still compiles and passes those suites when recompiled against 4.4.0.
+      still compiles and passes those suites when recompiled against 4.4.0. The same as-published
+      run, with no recompilation, also passes on the latest patch of every other Kafka 4.x minor
+      (4.0.2, 4.1.2, 4.2.2 and 4.3.2 when this was written), each against a broker of that version.
     command: >-
       bin/ci-built-against-default-run-on-kafka.sh 4.4.0 unit, and
       bin/ci-built-against-default-run-on-kafka.sh 4.4.0 integration; the recompiling lanes are
-      bin/ci-unit-test.sh and bin/ci-integration-test.sh with -Dkafka.version=4.4.0
+      bin/ci-unit-test.sh and bin/ci-integration-test.sh with -Dkafka.version=4.4.0; the version
+      matrix runs the first two commands once per resolved version
     merge_gate: false
     status: >-
-      Five non-blocking (continue-on-error) jobs on every pull request: "compat: kafka 4.x" unit,
-      integration (heavy) and integration, which recompile; and "compat: built on 3.9, run on kafka
-      4.x" unit and integration, which do not. Promotion to required checks is a ruleset edit,
-      recorded in docs/ci.md.
+      Five jobs on every pull request, pinned to 4.4.0: "compat: kafka 4.x" unit, integration
+      (heavy) and integration, which recompile; and "compat: built on 3.9, run on kafka 4.x" unit
+      and integration, which do not. Whether they block a merge is the master ruleset's call,
+      recorded in docs/ci.md. Separately, the "Kafka version matrix" workflow runs the two
+      as-published jobs on the latest patch of every 4.x minor plus the newest kafka-clients
+      release, resolved from Maven Central at run time; it runs weekly and on demand and is never a
+      required check, because its answer changes when Kafka releases rather than when the tree does.
     why_it_matters: >-
       A user on Kafka 4 runs the published jar, compiled once against 3.9.2, with their own
       kafka-clients. A lane that recompiles tests a different artifact and passes over a class Kafka
@@ -178,10 +184,12 @@ test_layers:
       reported NoClassDefFoundError for org.apache.kafka.common.utils.CloseableIterator; the fixed
       tree passes both suites on 4.4.0 with no linkage error.
     limitation: >-
-      Only 3.9.2 and 4.4.0 are exercised; every other kafka-clients version, older ones included, is
-      untested. The chaos, performance and Lincheck suites run on 3.9.2 only. The lanes are
-      non-blocking until they have a green record, so a red one does not stop a merge. Running a
-      suite proves the paths it executes link; a moved class on a path no test reaches is not seen.
+      Only 3.9.2, 4.4.0 and the latest patch of each other 4.x minor are exercised, and those
+      other minors only as published, never recompiled; earlier patches and every older
+      kafka-clients version are untested. The chaos, performance and Lincheck suites run on 3.9.2
+      only. The version matrix is not a merge gate, so a red run there does not stop a merge and is
+      seen only when someone reads it. Running a suite proves the paths it executes link; a moved
+      class on a path no test reaches is not seen.
     inspect:
       - path: bin/ci-built-against-default-run-on-kafka.sh
         demonstrates: Builds with no override, then runs the test goals with -Dkafka.version so only the classpath moves, and proves the override reached every forked test JVM.

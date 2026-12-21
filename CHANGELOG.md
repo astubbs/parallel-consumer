@@ -20,7 +20,7 @@ A patch release on the 0.6.0 line: it runs on kafka-clients 4.4.0, three correct
 
 - **Runs on kafka-clients 4.4.0.** 0.6.0.0 failed on it with `NoClassDefFoundError`, because Kafka 4.4 moved two internal classes Parallel Consumer used; it now depends on neither ([#542](https://github.com/astubbs/parallel-consumer/pull/542); [#539](https://github.com/astubbs/parallel-consumer/issues/539)).
 
-  What that claim covers: the jar is still built once, against kafka-clients 3.9.2. The unit and integration suites pass on 4.4.0, both recompiled against it and running the 3.9.2-built jar unchanged, on CI lanes that do not yet block a merge. The chaos, performance and Lincheck suites have not been run on Kafka 4, and kafka-clients versions other than 3.9.2 and 4.4.0 are untested. This is not the Kafka 4 baseline release; that is the 0.7 line ([#53](https://github.com/astubbs/parallel-consumer/pull/53)).
+  What that claim covers: the jar is still built once, against kafka-clients 3.9.2. The unit and integration suites pass on 4.4.0, both recompiled against it and running the 3.9.2-built jar unchanged. The 3.9.2-built jar, not recompiled, also passes those two suites on the latest patch of every other 4.x minor - 4.0.2, 4.1.2, 4.2.2 and 4.3.2 - in the Kafka version matrix, a CI workflow that runs weekly and does not block a merge. The chaos, performance and Lincheck suites have not been run on Kafka 4, and kafka-clients versions other than those are untested. This is not the Kafka 4 baseline release; that is the 0.7 line ([#53](https://github.com/astubbs/parallel-consumer/pull/53)).
 
 ### Fixes
 
@@ -41,9 +41,9 @@ The whole-tree advisory audit still reports these at this release. None is exclu
 
 - **Four advisories against Kafka 3.9.2 have no 3.9 fix.** CVE-2026-111115 and CVE-2026-116593 are against `kafka-clients` 3.9.2, which this release is built against; CVE-2026-111496 and CVE-2026-111551 are against `kafka-streams` 3.9.2, used only by the unpublished streams example. All four are fixed only in Kafka 4.2.2, 4.3.2 and 4.4.0, and 3.9.2 is the newest 3.9 release.
   - By our reading none is reached through Parallel Consumer's own code: CVE-2026-116593 is a Kafka Connect REST endpoint, CVE-2026-111496 and CVE-2026-111551 are Kafka Streams and `ListDeserializer`, and CVE-2026-111115 needs a hostile broker.
-  - To clear them, run kafka-clients 4.4.0, which this release runs on (see Improvements above for what that has been tested with).
+  - To clear them, run kafka-clients 4.2.2, 4.3.2 or 4.4.0; 4.0.x and 4.1.x have no fix. See Improvements above for what each has been tested with.
 - **Two Jackson 2.18.13 advisories, in the unpublished examples only.** CVE-2026-142546 (`jackson-databind`) and CVE-2026-142547 (`jackson-core`) have no 2.18.x fix; 2.18.13 is the newest 2.18 release.
-- **One low-severity advisory against Vert.x 4.5.37.** CVE-2026-150090 (CVSS 2.0, link following) is reported against `vertx-core` 4.5.37, which `parallel-consumer-vertx` depends on; no Vert.x 4.5 release fixing it has been found.
+- **One low-severity advisory against Vert.x 4.5.37.** CVE-2026-150090 (CVSS 2.0, link following in `FileSystem#chmodRecursive`) is reported against `vertx-core` 4.5.37, which `parallel-consumer-vertx` depends on. Vert.x 4.5.38, published on 2026-12-17, carries the fix; this release has not moved to it.
 
 ### Known limitations
 
@@ -51,7 +51,8 @@ The whole-tree advisory audit still reports these at this release. None is exclu
 
 ### Build & CI
 
-- **Kafka 4.4 compatibility lanes**, not yet blocking a merge: the unit and integration suites recompiled against kafka-clients 4.4.0, and the jar built on 3.9.2 run unchanged against the 4.4.0 client - the configuration a Kafka 4 user is actually in. Run against `master` before the fix, the second kind fails with the `NoClassDefFoundError` 0.6.0.0 shipped with ([#542](https://github.com/astubbs/parallel-consumer/pull/542)).
+- **Kafka 4.4 compatibility lanes** on every pull request: the unit and integration suites recompiled against kafka-clients 4.4.0, and the jar built on 3.9.2 run unchanged against the 4.4.0 client - the configuration a Kafka 4 user is actually in. Run against `master` before the fix, the second kind fails with the `NoClassDefFoundError` 0.6.0.0 shipped with ([#542](https://github.com/astubbs/parallel-consumer/pull/542)).
+- **A Kafka version matrix**, weekly and on demand, not blocking a merge: the same 3.9.2-built jar, unchanged, runs the unit and integration suites on the latest patch of every Kafka 4.x minor, each against a broker of that version. The versions are read from Maven Central on every run, so a new 4.x release joins without an edit ([#562](https://github.com/astubbs/parallel-consumer/pull/562)).
 
 ## 0.6.0.0
 
