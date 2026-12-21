@@ -114,12 +114,16 @@ jobs:
       # winning 32.0.1-jre), and dependency:get skips losers - it was tried first and the next run
       # failed on exactly that pom. The verbose tree keeps losers, so it reads them. An empty
       # coordinate list fails the step: it means the parse broke, not that nothing is needed.
+      # Both generated files go under RUNNER_TEMP, OUTSIDE the checkout: a pom.xml anywhere in the
+      # workspace is matched by hashFiles('**/pom.xml'), which would give the cache saved below a
+      # different key from the one every downstream job restores - observed on run 50718877842.
       - name: Download the compiler's annotation processor paths
         run: |
           set -euo pipefail
-          ./mvnw --batch-mode -q -Pci -N help:effective-pom -Doutput=target/effective-pom.xml
-          mkdir -p target/annotation-processor-paths
-          python3 - target/effective-pom.xml > target/annotation-processor-paths/pom.xml <<'PY'
+          work="$RUNNER_TEMP/annotation-processor-paths"
+          mkdir -p "$work"
+          ./mvnw --batch-mode -q -Pci -N help:effective-pom -Doutput="$work/effective-pom.xml"
+          python3 - "$work/effective-pom.xml" > "$work/pom.xml" <<'PY'
           import sys, xml.etree.ElementTree as ET
           m = '{http://maven.apache.org/POM/4.0.0}'
           seen = []
@@ -138,8 +142,7 @@ jobs:
                 '<groupId>local.ci</groupId><artifactId>annotation-processor-paths</artifactId>'
                 f'<version>0</version><packaging>pom</packaging><dependencies>{deps}</dependencies></project>')
           PY
-          ./mvnw --batch-mode -q -f target/annotation-processor-paths/pom.xml \
-            dependency:resolve dependency:tree -Dverbose=true
+          ./mvnw --batch-mode -q -f "$work/pom.xml" dependency:resolve dependency:tree -Dverbose=true
       - name: Save Maven cache (rotating key)
         if: success()
         uses: actions/cache/save@v4
