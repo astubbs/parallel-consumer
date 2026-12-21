@@ -107,33 +107,39 @@ jobs:
       # go-offline resolves dependencies and plugins but NOT maven-compiler-plugin's
       # annotationProcessorPaths (auto-service, Lombok, Jabel, Error Prone, NullAway and their
       # transitives), so every compiling job fetched those from Central and a 429 on one failed the
-      # compile ("Resolution of annotationProcessorPath dependencies failed"). Read the coordinates
-      # from the effective pom, so a version bump needs no edit here, and fetch each with its
-      # transitives. An empty list fails: it means the parse broke, not that nothing is needed.
+      # compile ("Resolution of annotationProcessorPath dependencies failed"). The coordinates come from
+      # the effective pom, so a version bump needs no edit here. They go into a throwaway pom resolved
+      # with `dependency:tree -Dverbose`, NOT `dependency:get`: the compiler reads the pom of every
+      # version in the graph, conflict losers included (auto-common's guava 31.0.1-jre beside the
+      # winning 32.0.1-jre), and dependency:get skips losers - it was tried first and the next run
+      # failed on exactly that pom. The verbose tree keeps losers, so it reads them. An empty
+      # coordinate list fails the step: it means the parse broke, not that nothing is needed.
       - name: Download the compiler's annotation processor paths
         run: |
           set -euo pipefail
           ./mvnw --batch-mode -q -Pci -N help:effective-pom -Doutput=target/effective-pom.xml
-          coords="$(python3 - target/effective-pom.xml <<'PY'
+          mkdir -p target/annotation-processor-paths
+          python3 - target/effective-pom.xml > target/annotation-processor-paths/pom.xml <<'PY'
           import sys, xml.etree.ElementTree as ET
           m = '{http://maven.apache.org/POM/4.0.0}'
           seen = []
           for paths in ET.parse(sys.argv[1]).getroot().iter(m + 'annotationProcessorPaths'):
               for path in paths:
-                  c = ':'.join(path.findtext(m + k) or '' for k in ('groupId', 'artifactId', 'version'))
-                  if c not in seen:
+                  c = tuple(path.findtext(m + k) or '' for k in ('groupId', 'artifactId', 'version'))
+                  if all(c) and c not in seen:
                       seen.append(c)
-          print('\n'.join(seen))
+          if not seen:
+              sys.exit('no annotationProcessorPaths found in the effective pom - the parse is broken')
+          for g, a, v in seen:
+              print(f'{g}:{a}:{v}', file=sys.stderr)
+          deps = ''.join(f'<dependency><groupId>{g}</groupId><artifactId>{a}</artifactId>'
+                         f'<version>{v}</version></dependency>' for g, a, v in seen)
+          print('<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>'
+                '<groupId>local.ci</groupId><artifactId>annotation-processor-paths</artifactId>'
+                f'<version>0</version><packaging>pom</packaging><dependencies>{deps}</dependencies></project>')
           PY
-          )"
-          if [ -z "$coords" ]; then
-            echo "::error::no annotationProcessorPaths found in the effective pom - the parse is broken"
-            exit 1
-          fi
-          for c in $coords; do
-            echo "resolving $c"
-            ./mvnw --batch-mode -q -N dependency:get -Dartifact="$c"
-          done
+          ./mvnw --batch-mode -q -f target/annotation-processor-paths/pom.xml \
+            dependency:resolve dependency:tree -Dverbose=true
       - name: Save Maven cache (rotating key)
         if: success()
         uses: actions/cache/save@v4
