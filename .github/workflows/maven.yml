@@ -104,6 +104,36 @@ jobs:
           key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - name: Download all dependencies
         run: ./mvnw --batch-mode -Pci dependency:go-offline -DincludeScope=test -U
+      # go-offline resolves dependencies and plugins but NOT maven-compiler-plugin's
+      # annotationProcessorPaths (auto-service, Lombok, Jabel, Error Prone, NullAway and their
+      # transitives), so every compiling job fetched those from Central and a 429 on one failed the
+      # compile ("Resolution of annotationProcessorPath dependencies failed"). Read the coordinates
+      # from the effective pom, so a version bump needs no edit here, and fetch each with its
+      # transitives. An empty list fails: it means the parse broke, not that nothing is needed.
+      - name: Download the compiler's annotation processor paths
+        run: |
+          set -euo pipefail
+          ./mvnw --batch-mode -q -Pci -N help:effective-pom -Doutput=target/effective-pom.xml
+          coords="$(python3 - target/effective-pom.xml <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          m = '{http://maven.apache.org/POM/4.0.0}'
+          seen = []
+          for paths in ET.parse(sys.argv[1]).getroot().iter(m + 'annotationProcessorPaths'):
+              for path in paths:
+                  c = ':'.join(path.findtext(m + k) or '' for k in ('groupId', 'artifactId', 'version'))
+                  if c not in seen:
+                      seen.append(c)
+          print('\n'.join(seen))
+          PY
+          )"
+          if [ -z "$coords" ]; then
+            echo "::error::no annotationProcessorPaths found in the effective pom - the parse is broken"
+            exit 1
+          fi
+          for c in $coords; do
+            echo "resolving $c"
+            ./mvnw --batch-mode -q -N dependency:get -Dartifact="$c"
+          done
       - name: Save Maven cache (rotating key)
         if: success()
         uses: actions/cache/save@v4
