@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Antony Stubbs and contributors
+
 # Kafka version matrix: the published jar, run on every Kafka 4.x minor.
 #
 # The jar on Maven Central is compiled once, against the pom's default kafka.version, and users run it
