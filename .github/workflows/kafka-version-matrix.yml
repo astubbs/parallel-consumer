@@ -27,7 +27,8 @@
 #
 # Caches: the per-version dependency keys maven.yml's compat lanes use (docs/ci.md, "Per-version
 # dependency caches"), so a scheduled run on master seeds entries every PR can restore, plus the
-# wrapper-distribution cache. docs/ci.md owns this workflow's description.
+# wrapper-distribution cache under maven.yml's key, restored and saved on a miss. docs/ci.md owns this
+# workflow's description.
 
 name: Kafka version matrix
 
@@ -58,10 +59,17 @@ jobs:
       - uses: actions/checkout@v6
       - name: Resolve the latest patch of every 4.x minor, and the newest release
         id: resolve
+        # Every lookup that can come back empty or fail is TESTED, never left to `set -e`: an assignment
+        # from a failing pipeline (grep matching nothing exits 1, and pipefail passes that on) aborts the
+        # script on that line, so an `::error::` written on the next line never prints and the job fails
+        # without saying why. Hence the `|| true` on the greps and the `if !` around each curl.
         run: |
           set -euo pipefail
           central=https://repo1.maven.org/maven2/org/apache/kafka
-          metadata="$(curl -fsS --retry 3 --retry-all-errors "$central/kafka-clients/maven-metadata.xml")"
+          if ! metadata="$(curl -fsS --retry 3 --retry-all-errors "$central/kafka-clients/maven-metadata.xml")"; then
+            echo "::error::could not fetch $central/kafka-clients/maven-metadata.xml"
+            exit 1
+          fi
           # Release versions only (x.y.z); anything with a qualifier is skipped.
           releases="$(printf '%s\n' "$metadata" \
             | sed -n 's:.*<version>\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)</version>.*:\1:p' | sort -uV)"
@@ -70,7 +78,7 @@ jobs:
             exit 1
           fi
           # Input is version-sorted, so the last patch seen for each minor is its latest.
-          per_minor="$(printf '%s\n' "$releases" | grep '^4\.' \
+          per_minor="$(printf '%s\n' "$releases" | { grep '^4\.' || true; } \
             | awk -F. '{ latest[$1 "." $2] = $0 } END { for (m in latest) print latest[m] }')"
           if [ -z "$per_minor" ]; then
             echo "::error::no 4.x kafka-clients release found in the metadata - refusing to run an empty matrix"
@@ -90,8 +98,12 @@ jobs:
           fi
           entries=""
           for v in $versions; do
-            streams_jackson="$(curl -fsS --retry 3 --retry-all-errors "$central/kafka-streams/$v/kafka-streams-$v.pom" \
-              | tr -d ' \n' | grep -oE '<artifactId>jackson-databind</artifactId><version>[^<]+' \
+            if ! streams_pom="$(curl -fsS --retry 3 --retry-all-errors "$central/kafka-streams/$v/kafka-streams-$v.pom")"; then
+              echo "::error::could not fetch kafka-streams $v's pom from $central/kafka-streams/$v/"
+              exit 1
+            fi
+            streams_jackson="$(printf '%s' "$streams_pom" | tr -d ' \n' \
+              | { grep -oE '<artifactId>jackson-databind</artifactId><version>[^<]+' || true; } \
               | sed 's:.*<version>::')"
             if [ -z "$streams_jackson" ]; then
               echo "::error::could not read kafka-streams $v's jackson-databind version"
@@ -144,6 +156,7 @@ jobs:
             setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}
             setup-java-Linux-x64-maven-
       - name: Restore Maven wrapper distribution
+        id: wrapper-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/wrapper
@@ -154,8 +167,10 @@ jobs:
           KAFKA_VERSION: ${{ matrix.kafka.version }}
         run: |
           set -euo pipefail
+          # `|| true`: on a connection failure curl still prints 000 but exits non-zero, which `set -e`
+          # would turn into an unexplained failure before the warning branch below could run.
           status="$(curl -s -o /dev/null -w '%{http_code}' --retry 3 \
-            "https://hub.docker.com/v2/repositories/apache/kafka/tags/$KAFKA_VERSION")"
+            "https://hub.docker.com/v2/repositories/apache/kafka/tags/$KAFKA_VERSION")" || true
           case "$status" in
             200) echo "apache/kafka:$KAFKA_VERSION is published" ;;
             404)
@@ -193,3 +208,14 @@ jobs:
         with:
           path: ~/.m2/repository
           key: maven-deps-kafka-${{ matrix.kafka.version }}-run-on-${{ matrix.suite }}-${{ hashFiles('**/pom.xml') }}
+      # Same key and save-on-miss as maven.yml's prepare-deps, so both workflows share one entry. This
+      # workflow has no prepare-deps to seed it, and a PR run sees only its own scope and master's, so
+      # without this save a cold key means every job downloads the distribution from Central - the
+      # HTTP 429 exposure the wrapper cache exists to remove. Concurrent jobs racing to save the same
+      # key is harmless: the losers' save warns and does nothing.
+      - name: Save Maven wrapper distribution
+        if: success() && steps.wrapper-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
