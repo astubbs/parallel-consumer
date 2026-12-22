@@ -1,10 +1,11 @@
-package io.confluent.parallelconsumer.offsets;
+package bz.stub.parallelconsumer.offsets;
 
 /*-
  * Copyright (C) 2020-2021 Confluent, Inc.
+ * Modifications Copyright (C) 2026 Antony Stubbs and contributors
  */
-import io.confluent.parallelconsumer.internal.InternalRuntimeError;
-import io.confluent.parallelconsumer.offsets.OffsetMapCodecManager.HighestOffsetAndIncompletes;
+import bz.stub.parallelconsumer.internal.InternalRuntimeError;
+import bz.stub.parallelconsumer.offsets.OffsetMapCodecManager.HighestOffsetAndIncompletes;
 import lombok.extern.slf4j.Slf4j;
 
 import java.nio.ByteBuffer;
@@ -12,7 +13,7 @@ import java.util.BitSet;
 import java.util.HashSet;
 import java.util.Set;
 
-import static io.confluent.csid.utils.Range.range;
+import static bz.stub.parallelconsumer.internal.utils.Range.range;
 
 /**
  * Deserialisation tools for {@link BitSetEncoder}.

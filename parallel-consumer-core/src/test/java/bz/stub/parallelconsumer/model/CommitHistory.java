@@ -1,10 +1,11 @@
-package io.confluent.parallelconsumer.model;
+package bz.stub.parallelconsumer.model;
 
 /*-
  * Copyright (C) 2020-2021 Confluent, Inc.
+ * Modifications Copyright (C) 2026 Antony Stubbs and contributors
  */
 
-import io.confluent.csid.utils.CollectionUtils;
+import bz.stub.parallelconsumer.internal.utils.CollectionUtils;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 
 import java.util.List;

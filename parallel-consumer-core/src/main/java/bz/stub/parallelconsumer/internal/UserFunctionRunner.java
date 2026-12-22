@@ -1,12 +1,13 @@
-package io.confluent.parallelconsumer.internal;
+package bz.stub.parallelconsumer.internal;
 
 /*-
  * Copyright (C) 2020-2022 Confluent, Inc.
+ * Modifications Copyright (C) 2026 Antony Stubbs and contributors
  */
 
-import io.confluent.parallelconsumer.*;
-import io.confluent.parallelconsumer.ParallelConsumer.Tuple;
-import io.confluent.parallelconsumer.state.WorkContainer;
+import bz.stub.parallelconsumer.*;
+import bz.stub.parallelconsumer.ParallelConsumer.Tuple;
+import bz.stub.parallelconsumer.state.WorkContainer;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.admin.AdminClient;
@@ -31,9 +32,9 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-import static io.confluent.csid.utils.StringUtils.msg;
-import static io.confluent.parallelconsumer.ParallelConsumerOptions.TerminalFailureReaction.*;
-import static io.confluent.parallelconsumer.internal.AbstractParallelEoSStreamProcessor.MDC_WORK_CONTAINER_DESCRIPTOR;
+import static bz.stub.parallelconsumer.internal.utils.StringUtils.msg;
+import static bz.stub.parallelconsumer.ParallelConsumerOptions.TerminalFailureReaction.*;
+import static bz.stub.parallelconsumer.internal.AbstractParallelEoSStreamProcessor.MDC_WORK_CONTAINER_DESCRIPTOR;
 import static java.util.Optional.empty;
 
 @AllArgsConstructor

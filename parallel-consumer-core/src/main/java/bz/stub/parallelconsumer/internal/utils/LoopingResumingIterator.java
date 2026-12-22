@@ -1,7 +1,8 @@
-package io.confluent.csid.utils;
+package bz.stub.parallelconsumer.internal.utils;
 
 /*-
  * Copyright (C) 2020-2022 Confluent, Inc.
+ * Modifications Copyright (C) 2026 Antony Stubbs and contributors
  */
 
 import lombok.Getter;
@@ -12,7 +13,7 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 
-import static io.confluent.csid.utils.BackportUtils.isEmpty;
+import static bz.stub.parallelconsumer.internal.utils.BackportUtils.isEmpty;
 
 /**
  * Loop implementations that will resume from a given key. Can be constructed and used as an iterable, or a function

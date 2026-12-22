@@ -1,12 +1,13 @@
-package io.confluent.parallelconsumer.internal;
+package bz.stub.parallelconsumer.internal;
 
 /*-
  * Copyright (C) 2020-2022 Confluent, Inc.
+ * Modifications Copyright (C) 2026 Antony Stubbs and contributors
  */
 
-import io.confluent.parallelconsumer.ParallelConsumerOptions;
-import io.confluent.parallelconsumer.ParallelConsumerOptions.CommitMode;
-import io.confluent.parallelconsumer.state.WorkManager;
+import bz.stub.parallelconsumer.ParallelConsumerOptions;
+import bz.stub.parallelconsumer.ParallelConsumerOptions.CommitMode;
+import bz.stub.parallelconsumer.state.WorkManager;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.SneakyThrows;
@@ -22,9 +23,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.*;
 
-import static io.confluent.csid.utils.StringUtils.msg;
-import static io.confluent.parallelconsumer.internal.AbstractParallelEoSStreamProcessor.MDC_INSTANCE_ID;
-import static io.confluent.parallelconsumer.internal.State.*;
+import static bz.stub.parallelconsumer.internal.utils.StringUtils.msg;
+import static bz.stub.parallelconsumer.internal.AbstractParallelEoSStreamProcessor.MDC_INSTANCE_ID;
+import static bz.stub.parallelconsumer.internal.State.*;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
 /**
@@ -43,7 +44,7 @@ public class BrokerPollSystem<K, V> implements OffsetCommitter {
     private Optional<Future<Boolean>> pollControlThreadFuture;
 
     /**
-     * While {@link io.confluent.parallelconsumer.internal.State#paused paused} is an externally controlled state that
+     * While {@link bz.stub.parallelconsumer.internal.State#paused paused} is an externally controlled state that
      * temporarily stops polling and work registration, the {@code paused} flag is used internally to pause
      * subscriptions if polling needs to be throttled.
      */
@@ -334,7 +335,7 @@ public class BrokerPollSystem<K, V> implements OffsetCommitter {
     /**
      * Pause polling from the underlying Kafka Broker.
      * <p>
-     * Note: If the poll system is currently not in state {@link io.confluent.parallelconsumer.internal.State#running
+     * Note: If the poll system is currently not in state {@link bz.stub.parallelconsumer.internal.State#running
      * running}, calling this method will be a no-op.
      * </p>
      */
@@ -350,7 +351,7 @@ public class BrokerPollSystem<K, V> implements OffsetCommitter {
     /**
      * Resume polling from the underlying Kafka Broker.
      * <p>
-     * Note: If the poll system is currently not in state {@link io.confluent.parallelconsumer.internal.State#paused
+     * Note: If the poll system is currently not in state {@link bz.stub.parallelconsumer.internal.State#paused
      * paused}, calling this method will be a no-op.
      * </p>
      */
