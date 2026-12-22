@@ -106,4 +106,15 @@ public class CoreBatchTest extends ParallelEoSStreamProcessorTestBase implements
         batchTestMethods.keyOrderNeverBatchesTwoRecordsOfOneKey();
     }
 
+    @ParameterizedTest
+    @EnumSource
+    public void singleKeyBatchesTest(ParallelConsumerOptions.ProcessingOrder order) {
+        batchTestMethods.singleKeyBatchesContainsOnlySameKeyRecords(order);
+    }
+
+    @Test
+    public void singleKeyBatchesNullKeyTest() {
+        batchTestMethods.singleKeyBatchesGroupsNullKeysSafely();
+    }
+
 }
