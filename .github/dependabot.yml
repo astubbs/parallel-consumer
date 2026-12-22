@@ -97,6 +97,28 @@ updates:
         update-types:
           - "version-update:semver-minor"
           - "version-update:semver-major"
+      # Error Prone from 2.43.0 is compiled to Java 21 class files, and this build runs
+      # javac on JDK 17 (Jabel: Java 17 source to Java 8 bytecode), so javac cannot load
+      # the plugin and core stops compiling. Merely being on the processor path is enough,
+      # so there is no "bump it and leave it switched off". Blocked as a VERSION RANGE
+      # rather than by update size, because the hazard is a boundary at a named release,
+      # not a kind of bump: 2.42.x patches still come through. The annotations artifact
+      # shares the `error-prone.version` property with the core, so it has to be held too
+      # or its bump moves the core with it.
+      #
+      # LIFT when the build's JDK moves to 21 or later - which Jabel currently prevents;
+      # see "The build JDK is a separate question" in
+      # docs/inflight/pr-53-java-baseline-kafka4.md. Then delete both entries and take
+      # Error Prone and NullAway forward together.
+      #
+      # NullAway is deliberately NOT held. Its coupling to Error Prone bites an OLD
+      # NullAway on a NEW Error Prone; a newer NullAway on the pinned Error Prone builds the
+      # reactor on JDK 17. Evidence and diagnosis: docs/inflight/deps-deferred-majors.md and
+      # docs/solutions/build-errors/error-prone-jabel-and-the-jdk-that-satisfies-neither-2026-08-25.md.
+      - dependency-name: "com.google.errorprone:error_prone_core"
+        versions: [">= 2.43.0"]
+      - dependency-name: "com.google.errorprone:error_prone_annotations"
+        versions: [">= 2.43.0"]
       # Deferred majors - each needs a deliberate migration, not a Dependabot PR.
       - dependency-name: "org.apache.kafka:*"          # Kafka 4 (needs Java 11 baseline)
         update-types: ["version-update:semver-major"]
