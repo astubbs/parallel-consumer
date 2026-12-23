@@ -104,42 +104,70 @@ jobs:
           key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - name: Download all dependencies
         run: ./mvnw --batch-mode -Pci dependency:go-offline -DincludeScope=test -U
-      # go-offline resolves dependencies and plugins but NOT maven-compiler-plugin's
-      # annotationProcessorPaths (auto-service, Lombok, Jabel, Error Prone, NullAway and their
-      # transitives), so every compiling job fetched those from Central and a 429 on one failed the
-      # compile ("Resolution of annotationProcessorPath dependencies failed"). The coordinates come from
-      # the effective pom, so a version bump needs no edit here. They go into a throwaway pom resolved
-      # with `dependency:tree -Dverbose`, NOT `dependency:get`: the compiler reads the pom of every
-      # version in the graph, conflict losers included (auto-common's guava 31.0.1-jre beside the
-      # winning 32.0.1-jre), and dependency:get skips losers - it was tried first and the next run
-      # failed on exactly that pom. The verbose tree keeps losers, so it reads them. An empty
-      # coordinate list fails the step: it means the parse broke, not that nothing is needed.
+      # go-offline resolves the project's dependencies and its plugins' own dependencies, but NOT the
+      # artifacts a plugin resolves for itself at run time. Three such sets are known, all measured as
+      # live Central downloads in jobs that HAD restored this cache, and a 429 or read timeout on any
+      # one of them fails the lane:
+      #  - maven-compiler-plugin's annotationProcessorPaths (auto-service, Lombok, Jabel, Error Prone,
+      #    NullAway and their transitives) - "Resolution of annotationProcessorPath dependencies failed".
+      #  - the surefire/failsafe JUnit Platform PROVIDER, surefire-junit-platform at the plugin's own
+      #    version, with the junit-platform launcher/engine/commons ITS pom pins (1.12.2 for 3.5.6, not
+      #    the project's own platform version). Every job that runs tests on this cache fetched those 11
+      #    files on runs 51199392734 and 51213202180. The artifactId is fixed because the project runs on
+      #    JUnit 5; a move to another provider would show up as fresh downloads, not as a failure here.
+      #  - spotbugs-maven-plugin's <plugins> (fb-contrib, findsecbugs, slf4j bug-pattern), which the
+      #    plugin fetches as bare jars - static: analysis downloaded all three on both runs above. They
+      #    get a wildcard exclusion so the warm fetches what the plugin does and no more.
+      # The coordinates come from the effective pom, so a version bump needs no edit here. They go into
+      # one throwaway pom resolved with `dependency:tree -Dverbose`, NOT `dependency:get`: the compiler
+      # reads the pom of every version in the processor graph, conflict losers included (auto-common's
+      # guava 31.0.1-jre beside the winning 32.0.1-jre), and dependency:get skips losers - it was tried
+      # first and the next run failed on exactly that pom. The verbose tree keeps losers, so it reads
+      # them. An empty list for any of the three fails the step: it means the parse broke, not that
+      # nothing is needed.
       # Both generated files go under RUNNER_TEMP, OUTSIDE the checkout: a pom.xml anywhere in the
       # workspace is matched by hashFiles('**/pom.xml'), which would give the cache saved below a
       # different key from the one every downstream job restores - observed on run 50718877842.
-      - name: Download the compiler's annotation processor paths
+      - name: Download what plugins resolve for themselves (processor paths, test provider, SpotBugs plugins)
         run: |
           set -euo pipefail
-          work="$RUNNER_TEMP/annotation-processor-paths"
+          work="$RUNNER_TEMP/plugin-resolved-artifacts"
           mkdir -p "$work"
           ./mvnw --batch-mode -q -Pci -N help:effective-pom -Doutput="$work/effective-pom.xml"
           python3 - "$work/effective-pom.xml" > "$work/pom.xml" <<'PY'
           import sys, xml.etree.ElementTree as ET
           m = '{http://maven.apache.org/POM/4.0.0}'
-          seen = []
-          for paths in ET.parse(sys.argv[1]).getroot().iter(m + 'annotationProcessorPaths'):
+          def gav(e):
+              return tuple(e.findtext(m + k) or '' for k in ('groupId', 'artifactId', 'version'))
+          # name -> (coordinates, jar only?)
+          sets = {'annotationProcessorPaths': ([], False), 'surefire/failsafe provider': ([], False),
+                  'spotbugs-maven-plugin <plugins>': ([], True)}
+          def add(name, c):
+              if all(c) and c not in sets[name][0]:
+                  sets[name][0].append(c)
+          root = ET.parse(sys.argv[1]).getroot()
+          for paths in root.iter(m + 'annotationProcessorPaths'):
               for path in paths:
-                  c = tuple(path.findtext(m + k) or '' for k in ('groupId', 'artifactId', 'version'))
-                  if all(c) and c not in seen:
-                      seen.append(c)
-          if not seen:
-              sys.exit('no annotationProcessorPaths found in the effective pom - the parse is broken')
-          for g, a, v in seen:
-              print(f'{g}:{a}:{v}', file=sys.stderr)
-          deps = ''.join(f'<dependency><groupId>{g}</groupId><artifactId>{a}</artifactId>'
-                         f'<version>{v}</version></dependency>' for g, a, v in seen)
+                  add('annotationProcessorPaths', gav(path))
+          for plugin in root.iter(m + 'plugin'):
+              _, a, v = gav(plugin)
+              if a in ('maven-surefire-plugin', 'maven-failsafe-plugin'):
+                  add('surefire/failsafe provider', ('org.apache.maven.surefire', 'surefire-junit-platform', v))
+              elif a == 'spotbugs-maven-plugin':
+                  for p in plugin.findall(f'{m}configuration/{m}plugins/{m}plugin'):
+                      add('spotbugs-maven-plugin <plugins>', gav(p))
+          deps = ''
+          for name, (coords, jar_only) in sets.items():
+              if not coords:
+                  sys.exit(f'no {name} found in the effective pom - the parse is broken')
+              excl = ('<exclusions><exclusion><groupId>*</groupId><artifactId>*</artifactId></exclusion>'
+                      '</exclusions>') if jar_only else ''
+              for g, a, v in coords:
+                  print(f'{name}: {g}:{a}:{v}', file=sys.stderr)
+                  deps += (f'<dependency><groupId>{g}</groupId><artifactId>{a}</artifactId>'
+                           f'<version>{v}</version>{excl}</dependency>')
           print('<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>'
-                '<groupId>local.ci</groupId><artifactId>annotation-processor-paths</artifactId>'
+                '<groupId>local.ci</groupId><artifactId>plugin-resolved-artifacts</artifactId>'
                 f'<version>0</version><packaging>pom</packaging><dependencies>{deps}</dependencies></project>')
           PY
           ./mvnw --batch-mode -q -f "$work/pom.xml" dependency:resolve dependency:tree -Dverbose=true

@@ -92,6 +92,12 @@ document. This section is the detail behind it.
   job - never `setup-java cache: 'maven'`. The Maven distribution `./mvnw` runs is a second,
   separately keyed cache (`~/.m2/wrapper`), because Central rate-limits its download with HTTP 429;
   the header comment of `maven.yml` owns why it is not a second path on the dependency cache.
+  `prepare-deps` warms that cache with `dependency:go-offline` **plus** the artifacts go-offline
+  never resolves because a plugin fetches them for itself at run time: the compiler's annotation
+  processor paths, the surefire/failsafe JUnit Platform provider, and SpotBugs' detector plugins.
+  The comment above that step in `maven.yml` owns the list and why each is there. **A `Downloaded
+  from central` line in a job that restored this cache is a gap in that warm**, not noise - every
+  such download is a Central 429 or read timeout waiting to fail the lane.
 - **`kafka-version-matrix.yml`** - the published jar, run on the latest patch of every Kafka 4.x minor
   and the newest `kafka-clients`, resolved at run time; weekly, on dispatch, and on PRs that edit it
   or its lane script. Not required - see ["The Kafka version matrix"](#the-kafka-version-matrix).
