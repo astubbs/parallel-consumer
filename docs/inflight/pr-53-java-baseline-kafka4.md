@@ -19,7 +19,8 @@ Approaches, decided when the work actually starts:
 - **Native Java 17** - dispreferred, drops Java 11-16 users.
 
 Remaining units (plan on the branch, `docs/plans/2026-04-23-001-feat-apache-kafka-4-support-plan.md`):
-bump `kafka.version` 3.9.1 → 4.2.x plus the TestContainers CP image; migrate removed APIs
+bump `kafka.version` 3.9.1 → 4.2.x (the integration broker, `apache/kafka`, takes its tag from the
+client version, so there is no image mapping to move with it); migrate removed APIs
 (`sendOffsetsToTransaction(Map,String)`, `MockConsumer(OffsetResetStrategy)`,
 `new ConsumerGroupMetadata(String)`); downstream module audit; flip `test-kafka-compat` to a blocking
 3.9.1 regression check; docs. Deferred further: `parallel-consumer-share` (KIP-932).
