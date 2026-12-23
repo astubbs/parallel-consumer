@@ -46,6 +46,10 @@ boundaries:
     one; anything holding its own copy of that state has to model both protocols and stay correct as
     Kafka changes, and a copy that says "not paused" while Kafka still has them paused means nothing
     ever resumes them - consumption stops with no error.
+  - Partitions a cooperative rebalance adds while back-pressure is engaged are paused along with the
+    rest. Kafka hands them over unpaused; up to and including 0.6.0.0 they were fetched with no limit
+    while the retained partitions stayed paused until the new partitions' entire backlog had drained -
+    frozen partitions with growing lag on an instance that looked healthy throughout.
 references:
   - label: Partition-order tuning guidance
     path: README.adoc#ordering-guarantees
