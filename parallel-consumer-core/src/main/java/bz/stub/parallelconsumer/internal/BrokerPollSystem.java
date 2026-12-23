@@ -22,6 +22,7 @@ import org.slf4j.MDC;
 import javax.naming.InitialContext;
 import javax.naming.NamingException;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.*;
@@ -71,6 +72,10 @@ public class BrokerPollSystem<K, V> implements OffsetCommitter {
      * so this reports false and there is nothing to do. No reset hook is needed on assignment, and
      * adding one is the mistake this shape exists to prevent - it is right for eager and leaves
      * cooperative permanently paused, which is consumption stopping with no error.
+     * <p>
+     * The other half of cooperative: partitions <b>added</b> by the rebalance arrive unpaused, so
+     * "paused" here means "some are", not "all are". {@link #doPause(Set)} owns closing that gap
+     * (it pauses whatever of the assignment is not yet paused) - see its javadoc for the incident.
      * <p>
      * <b>Poll thread only.</b> {@code consumer.paused()} is a consumer call and {@code KafkaConsumer}
      * is not thread-safe. The control thread must use
@@ -381,7 +386,12 @@ public class BrokerPollSystem<K, V> implements OffsetCommitter {
     private void doPauseMaybe(Set<TopicPartition> pausedNow) {
         // idempotent
         if (!pausedNow.isEmpty()) {
-            log.trace("Already paused");
+            // Already throttling - but NOT necessarily with the whole assignment paused. A cooperative rebalance
+            // hands us newly-added partitions unpaused while the retained ones stay paused, so top those up now.
+            // Deliberately outside the rate limiter: the limiter damps pause/resume flapping, and this is no
+            // transition - we are already paused, only some partitions slipped out of it. Waiting out the limiter
+            // would leave the new partition fetching unthrottled for up to its whole window.
+            doPause(pausedNow);
         } else {
             if (pauseLimiter.couldPerform()) {
                 pauseLimiter.performIfNotLimited(() -> {
@@ -404,13 +414,38 @@ public class BrokerPollSystem<K, V> implements OffsetCommitter {
         doPause(consumerManager.paused());
     }
 
+    /**
+     * Pause every assigned partition that is not already paused.
+     * <p>
+     * <b>"Something is paused" is not "everything is paused".</b> This used to return early whenever
+     * {@code pausedNow} was non-empty, which is only equivalent while the assignment never changes underneath a
+     * pause. Under the COOPERATIVE protocol it does: Kafka keeps retained partitions paused
+     * ({@code SubscriptionState.assignFromSubscribed} reuses their state) but creates the newly-added ones
+     * unpaused. The early return then left those new partitions fetching with no back pressure at all, while the
+     * retained ones stayed paused until the new partitions' entire backlog had been buffered and drained. With a
+     * large backlog on the new partition that is hours of frozen partitions with growing lag, while the instance
+     * looks healthy and keeps processing at full speed. This is the cooperative case of astubbs#119
+     * (confluentinc#857), whose reporters note it is "even more visible" under cooperative rebalancing.
+     * <p>
+     * Pausing the difference restores the invariant {@link #resumeIfPaused(Set)} relies on - the assignment is
+     * either all paused or all unpaused - and it stays derived from Kafka rather than mirrored: nothing is
+     * remembered between passes, so there is still no assignment hook to keep correct.
+     */
     private void doPause(Set<TopicPartition> pausedNow) {
+        Set<TopicPartition> assignment = consumerManager.assignment();
         if (pausedNow.isEmpty()) {
             log.debug("Pausing subs");
-            Set<TopicPartition> assignment = consumerManager.assignment();
             consumerManager.pause(assignment);
+            return;
+        }
+        Set<TopicPartition> notYetPaused = new HashSet<>(assignment);
+        notYetPaused.removeAll(pausedNow);
+        if (notYetPaused.isEmpty()) {
+            log.trace("Already paused, skipping");
         } else {
-            log.debug("Already paused, skipping");
+            log.debug("Throttling, but {} assigned partition(s) are not paused (added by a cooperative rebalance?) - pausing them too: {}",
+                    notYetPaused.size(), notYetPaused);
+            consumerManager.pause(notYetPaused);
         }
     }
 
