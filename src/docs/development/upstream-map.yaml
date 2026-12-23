@@ -333,6 +333,77 @@ branch_accounting:
   - {ref: bugs/prod-tx-manager-retries, state: ours, see: ["docs/inflight/core-241-tx-commit-failure-taxonomy.md", confluentinc#144],
      note: "Attached to sweep-2023-tx-failure-taxonomy, and the prototype to start from rather than the older tx-commit-failure branch. Verified 2026-08-20, closing the open question in branch-audit-orphans.md."}
 
+  # --- post-fork branches with no PR and no record, read and classified 2026-12-23 ---------
+  # A sweep found these on origin with no open PR, no `docs/inflight/` note owning them and no row
+  # here. Each was read from its commits and its diff against master, never from its name; `class`
+  # keeps the meanings the pre-fork section above defines. A few ARE named in a note, which the
+  # sweep missed because it matched `origin/<name>`; their rows point at that note rather than
+  # restate it.
+  #
+  # THE KAFKA STREAMS FOREST. Most rows below are the August `ks-streams-*` branches: one feasibility
+  # study for astubbs#255, split into experiments and merged forward, never rebased. On 2026-08-31 it
+  # was reconstructed rather than replayed - fresh rungs cut from master, astubbs#379 to astubbs#398,
+  # integrated by `feats/ks-streams-reconciled` - and the plan that did so keeps the forest untouched
+  # as the evidence record: `git show 7fc5c772e:docs/plans/2026-08-31-001-process-god-branch-decomposition-plan.md`,
+  # its "Wagon B" table maps each forest branch to its rung. So `superseded` here means "carried by
+  # an open rung PR, kept as evidence", not "dead": none of it is on master yet, and none of these
+  # branches is a merge candidate. docs/inflight/branch-ks-streams-workstream.md is the way in.
+  # -------------------------------------------------------------------------
+  - {ref: backup/fork-master-pre-sync, tip: a875bcd26, state: ours, class: spent, see: ["docs/inflight/branch-stale-and-diagnostic.md"],
+     note: "A 2022 snapshot of the fork's master taken before a sync with upstream, whose own commits move the CI workflow to a JDK 18 build. Master's CI has since been rebuilt around JDK 17, so nothing here applies; the stale-branch note lists the backup/* refs as safe to delete."}
+  - {ref: backup/pre-recut-295, tip: bf3ad0f7e, state: ours, class: superseded, see: [astubbs#295, astubbs#242],
+     note: "Safety copy of astubbs#295's commit (let work return to scheduling with no verdict, without consuming a retry) from before that PR was re-cut, still on io.confluent paths. The open PR's branch, feats/proxy-verdict-free-return, carries the re-cut version."}
+  - {ref: debug/chaos-w4-red-commit-response-stall, tip: 1816194f5, state: ours, class: absorbed, see: ["docs/inflight/branch-stale-and-diagnostic.md", "docs/plans/2026-08-01-001-investigate-chaos-w4-red-report.md"],
+     note: "Handoff report for the chaos W4 revoke-under-work RED. The report is on master in a later revision, and the stale-branch note records the investigation as landed."}
+  - {ref: debug/committedoffset-firstpoll-stall, tip: "600430753", state: ours, class: spent, see: ["docs/inflight/branch-stale-and-diagnostic.md", "docs/solutions/test-flakiness/latest-reset-nudge-race-committedoffsetremoved-2026-07-30.md"],
+     note: "Its own tip commit is kafka-client DEBUG logging for the committedOffsetRemoved first-poll stall, on top of the July drain-fix line that landed by other routes. The race it chased is solved and written up, so the instrumentation has no further use."}
+  - {ref: docs/assess-kafka-streams-pc-integration, tip: 3fa852144, state: ours, class: superseded, see: [astubbs#255, astubbs#271, "docs/inflight/pr-strategy-doc-merge-triggers.md"],
+     note: "The first assessment of running Kafka Streams on PC: the assessment plan, the investigation report and the spike plan. astubbs#271's branch carries later revisions of all three, so this is the earliest draft of the forest."}
+  - {ref: docs/chaos-pain-suite-design, tip: e3c81f8f7, state: ours, class: absorbed, see: ["docs/plans/2026-07-30-001-feat-chaos-pain-suite-design-plan.md"],
+     note: "The Chaos Pain Suite design plan, stacked on the July drain-fix line. The plan is on master in a later revision and the suite itself landed, so nothing here is unique."}
+  - {ref: experiment/chaos-pain-suite-phase1, tip: 633d4d735, state: ours, class: absorbed, see: ["docs/plans/2026-07-30-001-feat-chaos-pain-suite-design-plan.md"],
+     note: "Phase 1 of the Chaos Pain Suite - the seeded churn storm with ProgressProbe and ManagedPCInstance, calibrated against the drain bug - on an integration branch of that week's stall fixes. Every piece reached master by other routes, under bz.stub paths."}
+  - {ref: docs/plan-package-rename-dry-run, tip: f5b4bcfeb, state: ours, class: superseded, see: [astubbs#280, "docs/plans/2026-08-11-001-refactor-package-rename-plan.md"],
+     note: "A reviewed plan for rehearsing the package rename on a throwaway branch, never executed and without a PR by decision. The rename has since been done for real with bin/rename-packages.sh, so the rehearsal is overtaken; its list of wrong paths already walked is the part still worth reading."}
+  - {ref: docs/v6-release-ideas-old, tip: 8998747f9, state: ours, class: absorbed, see: [astubbs#273, astubbs#312],
+     note: "The pre-rework history of docs/v6-release-ideas: ideation notes for a feature catalogue, a living roadmap, a module-maturity table and testing-evidence docs. Their output shipped as data in astubbs#273, and astubbs#312 judged the cluster's notes shipped."}
+  - {ref: feats/connect-on-pc-spike-codex-version, tip: bb357491b, state: ours, class: superseded, see: [astubbs#269, astubbs#240, "docs/inflight/branch-connect-on-pc-workstream.md"],
+     note: "An earlier snapshot of the Connect-on-PC spike as a Codex session left it, of which feats/connect-on-pc-spike (astubbs#269) is a strict superset. UNDECIDED: whether to delete it - the workstream note records that nobody has answered."}
+  - {ref: feats/jstream-bounded-blocking-buffer, tip: 7cfd1aba6, state: ours, class: superseded, see: [astubbs#122, astubbs#116, "docs/inflight/branch-audit-orphans.md"],
+     note: "A fix for astubbs#122 that bounded the JStream result buffer and stopped the stream ending early. astubbs#116 fixed the early end by another route and left the queue unbounded on purpose, recording a bound as open until someone decides what should happen when it is reached - this branch is prior art for that, not a merge candidate."}
+  - {ref: refactor/test-hardening, tip: 16ce97279, state: ours, class: open-idea, see: ["docs/inflight/branch-stale-and-diagnostic.md", "docs/refactoring.md"],
+     note: "Its audit of disabled and weakened tests and its OOM diagnostics are both salvaged onto master under docs/test-hardening/. Still unsalvaged: the commit restoring LargeVolumeInMemoryTests to 1M messages, which OOMs as written - take it, per the stale-branch note, before deleting the branch."}
+  - {ref: feats/streams-dispatch-streamsconfig-property, tip: 0ce15fc31, state: ours, class: open-idea, see: [astubbs#255, astubbs#388],
+     note: "Forest. A WIP implementation reading the PC dispatch switch per KafkaStreams instance from its StreamsConfig, missing the one test that proves two instances differ. Deliberately not folded into the seam rung; parked as deferred in git show 8aedb9fd5:docs/inflight/streams-dispatch-switch-is-jvm-wide-not-per-instance.md, which says how to pick it up."}
+  - {ref: feats/ks-streams-wake-on-work, tip: e735cdbc1, state: ours, class: superseded, see: [astubbs#388],
+     note: "Forest. Wake the dispatcher on work so there is no penalty when PC cannot parallelise; carried into the execution-seam rung, astubbs#388."}
+  - {ref: feats/ks-streams-refuse-unsupported-surface, tip: 801c87424, state: ours, class: superseded, see: [astubbs#389],
+     note: "Forest. Refuse the Kafka Streams surface PC dispatch cannot run safely; carried into the refusal-envelope rung, astubbs#389."}
+  - {ref: feats/ks-streams-task-lifecycle-and-rebalance, tip: 3770afe24, state: ours, class: superseded, see: [astubbs#394],
+     note: "Forest. PC task ownership through close, revive and rebalance, and the most advanced integration point of the forest; carried into the task-lifecycle rung, astubbs#394."}
+  - {ref: feats/ks-streams-backpressure-and-error-surfacing, tip: 9895a1b21, state: ours, class: superseded, see: [astubbs#395],
+     note: "Forest. Deliver worker failures and buffer pressure into Kafka Streams' own control paths; carried into the error-surfacing rung, astubbs#395."}
+  - {ref: feats/ks-streams-stream-time-lowwater, tip: 41df54fb5, state: ours, class: superseded, see: [astubbs#396],
+     note: "Forest. Advance stream time from PC's in-flight work as a low-water mark; carried into the stream-time and punctuation rung, astubbs#396."}
+  - {ref: feats/ks-streams-punctuator-commit-coverage, tip: 85a2ed89b, state: ours, class: superseded, see: [astubbs#396],
+     note: "Forest. Measures what punctuation does to commit cadence on both paths, including retracted claims kept as evidence; carried into astubbs#396."}
+  - {ref: docs/ks-streams-correct-commit-coverage-claims, tip: 2a9119daf, state: ours, class: superseded, see: [astubbs#396],
+     note: "Forest. Corrections to the in-flight entries for the commit-coverage and effect-survival items, on top of the branch above; carried into astubbs#396."}
+  - {ref: feats/ks-streams-postcommit-checkpoint-gap, tip: be9736b6c, state: ours, class: superseded, see: [astubbs#396],
+     note: "Forest. Refutes the claim that the PC path never checkpoints, with the run that disproves it; carried into astubbs#396."}
+  - {ref: feats/ks-streams-punctuator-effect-survival, tip: f64b11cfe, state: ours, class: superseded, see: [astubbs#396],
+     note: "Forest. Whether a punctuator's effects survive a crash on the PC path; its first result was manufactured by close() and rebuilt. Carried into astubbs#396."}
+  - {ref: feats/ks-streams-punctuator-refire-on-restart, tip: f2f0df97a, state: ours, class: superseded, see: [astubbs#396],
+     note: "Forest. Shows STREAM_TIME punctuators re-fire over already-covered event time after a restart; carried into astubbs#396."}
+  - {ref: docs/ks-handover-rerank-defect-one, tip: bb0f43206, state: ours, class: superseded, see: [astubbs#255],
+     note: "Forest. Handover edits that confirm the forest's defect 1 - stream time is not restored on a group whose commits PC wrote - after two retracted downgrades. The finding is carried in git show 8f7d4c884:docs/inflight/core-streams-punctuation-diverges-in-three-measured-ways.md."}
+  - {ref: feats/ks-streams-seam-on-upstream-gate, tip: 832fbf190, state: ours, class: superseded, see: [astubbs#398],
+     note: "Forest. Runs Kafka's own suite with the seam on and triages the divergences; carried into the evidence-suite rung, astubbs#398."}
+  - {ref: test/ks-streams-realistic-domain-benchmark, tip: 24928ab8c, state: ours, class: superseded, see: [astubbs#398],
+     note: "Forest. A realistic keyed benchmark of the seam; carried, with a noise floor added, into the evidence-suite rung, astubbs#398."}
+  - {ref: feats/ks-streams-pc-example, tip: 354711c6c, state: ours, class: superseded, see: [astubbs#391],
+     note: "Forest. A runnable demo of Kafka Streams on PC with the controls that keep it honest; carried into the example rung, astubbs#391."}
+
 
 entries:
 
