@@ -14,8 +14,11 @@ import org.junit.jupiter.api.Timeout;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static bz.stub.parallelconsumer.internal.utils.LatchTestUtils.awaitLatch;
 import static com.google.common.truth.Truth.assertWithMessage;
@@ -208,15 +211,20 @@ class BrokerPollSystemCooperativeRebalancePauseTest extends ParallelEoSStreamPro
         // 2. A cooperative rebalance ADDS a partition, on the poll thread, inside poll(), as Kafka does it.
         //    Kafka keeps 0 and 1 paused and creates 2 unpaused.
         consumerSpy.updateBeginningOffsets(Collections.singletonMap(addedPartition, 0L));
+        //    The pause state is snapshotted INSIDE the task, on the poll thread, before the latch is released: once
+        //    the poll thread moves on, its next pass pauses the added partition (that is the fix), so a read from the
+        //    test thread after the latch would race it and fail exactly when the implementation is correct.
         var rebalanced = new CountDownLatch(1);
+        var pausedImmediatelyAfterRebalance = new AtomicReference<Set<TopicPartition>>();
         consumerSpy.schedulePollTask(() -> {
             consumerSpy.rebalance(Arrays.asList(tp0, tp1, addedPartition));
+            pausedImmediatelyAfterRebalance.set(new HashSet<>(consumerSpy.paused()));
             rebalanced.countDown();
         });
         consumerSpy.wakeup(); // end the paused long poll so the task runs promptly
         awaitLatch(rebalanced);
         assertWithMessage("precondition: Kafka retains the old partitions' pause and leaves the added one unpaused")
-                .that(consumerSpy.paused()).doesNotContain(addedPartition);
+                .that(pausedImmediatelyAfterRebalance.get()).containsExactly(tp0, tp1);
 
         // The added partition arrives with a backlog.
         int backlog = 50;
