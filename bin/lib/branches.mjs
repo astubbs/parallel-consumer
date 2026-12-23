@@ -22,7 +22,7 @@
 import { cacheRead, cacheWrite } from './cache.mjs'
 
 import { baseline, exec, lines, refTips, treeEntries } from './git.mjs'
-import { NOTES_DIR, REPO } from './repo.mjs'
+import { BRANCH_REGISTRY, NOTES_DIR, REPO } from './repo.mjs'
 
 /**
  * Every ref, its tip, its upstream, and the commits it carries that the baseline does not.
@@ -144,16 +144,24 @@ export function branchView(graph, ref, prs) {
         .filter((p) => !basePaths.has(p))
         .sort()
 
+    const bare = ref.replace(/^origin\//, '')
+
     // A branch is "mentioned" when any note on the baseline names it - the record that survives the
     // branch. Its own notes naming it would be circular, so this asks the baseline only.
-    const mentions = lines(exec('git', ['grep', '-l', '-F', ref, graph.baseline, '--', `${NOTES_DIR}/`]).out)
+    //
+    // BY ITS BARE NAME, with or without `origin/`. This matched the ref exactly as typed, and the
+    // typed form for a sweep of the remote is `origin/<name>` while notes write `<name>` - so six
+    // branches docs/inflight/branch-stale-and-diagnostic.md and its neighbours name outright were
+    // reported TRACKED NOWHERE. The boundary keeps the wider match from becoming a substring one:
+    // `demo` must not be named by a note that says `demonstrate`.
+    const mentions = lines(exec('git', ['grep', '-l', '-E', namedPattern(bare), graph.baseline,
+        '--', `${NOTES_DIR}/`]).out)
         .map((l) => l.slice(l.indexOf(':') + 1))
 
     // A PR EXPLAINS BRANCHES OTHER THAN ITS OWN HEAD, and missing that produced a false positive:
     // astubbs/parallel-consumer#271 bases on `feats/ks-streams-reconciled` and names it in its body,
     // so that branch was documented all along while the detector called it tracked nowhere. A base
     // ref is exact; a body mention is textual and weaker, so they are reported separately.
-    const bare = ref.replace(/^origin\//, '')
     const explainedBy = []
     for (const [head, pr] of prs) {
         if (head === bare) continue
@@ -211,6 +219,7 @@ export function branchView(graph, ref, prs) {
         mentions,
         explainedBy,
         candidateNotes,
+        registry: registryRecord(graph.baseline, bare, meta.sha),
         predatesBaseline,
         baselineKnown: baselineMoment(graph.baseline) !== null,
         slug,
@@ -274,6 +283,8 @@ export function trackingGap(view) {
     if (view.pr) return null
     if (view.containedInBaseline) return null // already landed; nothing to lose
     if (view.mentions.length > 0) return null
+    // A registry row is a record, stale or not: a moved branch is reported as STALE, not as a gap.
+    if (view.registry.row) return null
     if (view.explainedBy.length > 0) return null // another PR bases on it or names it
     // Point at the note that plausibly already owns this branch rather than inventing a filename.
     const write = view.candidateNotes.length > 0
@@ -298,4 +309,139 @@ export function trackingGap(view) {
             ? `NOT PUSHED and named nowhere. Push it, or ${write}`
             : `named nowhere. Open a PR, or ${write}`,
     }
+}
+
+/**
+ * An extended regex matching a branch NAME in prose: bare or `origin/`-prefixed, and not as part of
+ * a longer name. The trailing class admits `.` so a name ending a sentence still counts.
+ */
+export function namedPattern(bare) {
+    const escaped = bare.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return `(^|[^A-Za-z0-9/_.-])(origin/)?${escaped}($|[^A-Za-z0-9/_-])`
+}
+
+/**
+ * THE BRANCH REGISTRY'S ROW FOR ONE BRANCH - `branch_accounting` in the manifest, read from the
+ * BASELINE, like every other record this tool answers from.
+ *
+ * This is the one branch record designed to outlive its branch, and `branch` did not read it: every
+ * branch it holds that no note names was reported TRACKED NOWHERE, and the remedy told the reader to
+ * write a note duplicating the row. astubbs/parallel-consumer#116 had already told people to run
+ * `bin/inflight.mjs branch <name>` to see a branch's class, which was never true.
+ *
+ * `tipMatches` compares the row's `tip` with the branch as it is now. A row describes the tip it was
+ * written against, so a branch that moved since still HAS a record - it is not a gap - but the note
+ * may describe different work, and the page says so. `null` when the row records no tip, which the
+ * schema allows for a live branch.
+ *
+ * `{ok: false}` only when the manifest is there and cannot be read; a baseline without one is a
+ * repository with no registry, which is an answer (`present: false`), not a failure.
+ *
+ * @returns {{ok: boolean, path: string, present: boolean, row: object|null, tipMatches: boolean|null}}
+ */
+export function registryRecord(base, bare, sha) {
+    const none = { ok: true, path: BRANCH_REGISTRY, present: false, row: null, tipMatches: null }
+    if (!exec('git', ['cat-file', '-e', `${base}:${BRANCH_REGISTRY}`]).ok) return none
+    const res = exec('git', ['show', `${base}:${BRANCH_REGISTRY}`])
+    if (!res.ok) return { ...none, ok: false }
+    const row = registryRows(res.out).find((r) => r.ref === bare) ?? null
+    return {
+        ...none,
+        present: true,
+        row,
+        tipMatches: row?.tip ? sha.startsWith(row.tip) : null,
+    }
+}
+
+/**
+ * Every row of `branch_accounting`, each a flow mapping (`- {ref: x, tip: y, note: "..."}`) that may
+ * continue over several lines.
+ *
+ * NARROW BY DESIGN, not a YAML parser - there is none in this tree and bin/AGENTS.md rules out adding
+ * a dependency (bin/check-chaos-shards.mjs made the same call). It reads exactly the shape
+ * docs/upstream.md and the manifest's own header fix for this section, and
+ * `scripts/upstream-map.py validate` - a real YAML parse, run by bin/check-upstream-map.sh - is what
+ * keeps the file in that shape. Values come back as strings; a list value comes back as its raw
+ * `[...]` text, because nothing here reads one.
+ */
+export function registryRows(text) {
+    const rows = []
+    let inSection = false
+    let pending = null
+    for (const line of text.split('\n')) {
+        if (!inSection) {
+            if (/^branch_accounting:\s*$/.test(line)) inSection = true
+            continue
+        }
+        if (pending !== null) {
+            pending += `\n${line}`
+        } else {
+            // The next top-level key ends the section; a row-shaped line under `entries:` is not a row.
+            if (/^[A-Za-z_]/.test(line)) break
+            // A commented-out row is not a row either, and this only matches a line that STARTS one.
+            if (!/^\s*-\s*\{/.test(line)) continue
+            pending = line
+        }
+        if (flowMappingClosed(pending)) {
+            rows.push(parseFlowMapping(pending.slice(pending.indexOf('{'))))
+            pending = null
+        }
+    }
+    return rows
+}
+
+/** Whether the first `{` in `src` has met its `}`, ignoring braces inside double-quoted strings. */
+function flowMappingClosed(src) {
+    let depth = 0
+    let quoted = false
+    for (let i = src.indexOf('{'); i < src.length; i++) {
+        const c = src[i]
+        if (quoted) {
+            if (c === '\\') i++
+            else if (c === '"') quoted = false
+        } else if (c === '"') quoted = true
+        else if (c === '{') depth++
+        else if (c === '}' && --depth === 0) return true
+    }
+    return false
+}
+
+/** `{k: v, k: "quoted, with \"escapes\"", k: [a, b]}` -> an object of strings. */
+function parseFlowMapping(src) {
+    const out = {}
+    let i = 1
+    const skipSpace = () => { while (i < src.length && /\s/.test(src[i])) i++ }
+    while (i < src.length) {
+        skipSpace()
+        if (src[i] === '}' || i >= src.length) break
+        const colon = src.indexOf(':', i)
+        if (colon < 0) break
+        const key = src.slice(i, colon).trim()
+        i = colon + 1
+        skipSpace()
+        let value = ''
+        if (src[i] === '"') {
+            // YAML double-quoted: a backslash escapes the next character. Only `\"` and `\\` occur in
+            // this file; anything rarer reads as its literal character, which is enough to display.
+            for (i++; i < src.length && src[i] !== '"'; i++) value += src[i] === '\\' ? src[++i] : src[i]
+            i++
+        } else if (src[i] === '[') {
+            const start = i
+            let quoted = false
+            for (; i < src.length; i++) {
+                if (quoted) { if (src[i] === '\\') i++; else if (src[i] === '"') quoted = false }
+                else if (src[i] === '"') quoted = true
+                else if (src[i] === ']') { i++; break }
+            }
+            value = src.slice(start, i)
+        } else {
+            const start = i
+            while (i < src.length && src[i] !== ',' && src[i] !== '}') i++
+            value = src.slice(start, i).trim()
+        }
+        out[key] = value
+        skipSpace()
+        if (src[i] === ',') i++
+    }
+    return out
 }

@@ -21,6 +21,12 @@ export const REPO = 'astubbs/parallel-consumer'
 export const NOTES_DIR = 'docs/inflight'
 
 /**
+ * The manifest whose `branch_accounting` section is the branch registry - the one record of what was
+ * decided about a branch that outlives the branch. docs/upstream.md owns its schema; `branch` reads it.
+ */
+export const BRANCH_REGISTRY = 'src/docs/development/upstream-map.yaml'
+
+/**
  * THE THREE CORPUS AREAS, in the order `prior-art` has always numbered them.
  *
  * This was the section list hard-coded inside prior-art.mjs, and ci-inflight-next-commands.md

@@ -213,8 +213,23 @@ export function formatBranch(v, gap) {
     for (const e of v.explainedBy) {
         out.push(row('tracked', `astubbs/parallel-consumer#${e.pr.number} ${e.how}`))
     }
+    const reg = v.registry
+    if (reg.row) {
+        const r = reg.row
+        out.push(row('tracked', `by the branch registry, ${reg.path} on ${v.baseline}: `
+            + [r.state && `state ${r.state}`, r.class && `class ${r.class}`].filter(Boolean).join(', ')))
+        // Said BEFORE the note, because the note is what a reader acts on and this is why not to yet.
+        if (reg.tipMatches === false) {
+            out.push(row('STALE', `the row records tip ${r.tip}; the branch has moved since, so its note may `
+                + 'describe different work - read the new commits before acting on it'))
+        }
+        if (r.note) out.push(`                  ${r.note}`)
+    } else if (!reg.ok) {
+        // Unknown is not absent: a gap below may be a registry row this could not read.
+        out.push(row('registry', `UNREAD - ${reg.path} is on ${v.baseline} but could not be read`))
+    }
     if (gap) {
-        out.push(row('TRACKED', 'NOWHERE - no PR, no branch note, named in no note on the baseline'))
+        out.push(row('TRACKED', 'NOWHERE - no PR, no branch note, no registry row, named in no note on the baseline'))
         out.push(row('FIX', gap.remedy))
     } else if (!v.mentions.length && !v.explainedBy.length && v.pr) {
         out.push(row('tracked', `by its PR`))

@@ -321,10 +321,12 @@ Everything one branch is, in one place:
 RELATEDNESS IS CONTAINMENT, not a heuristic: a branch is a parent when this one already contains its
 tip. One rev-list per ref builds the whole map, then every relationship is a set lookup.
 
-It also answers whether ANYTHING tracks this branch - a PR, a docs/inflight/branch-*.md, or a mention
-in any note on the baseline. When nothing does, it prints the remedy rather than a finding, because a
-report gets skimmed and an instruction gets acted on. An integration branch is not an orphan and is
-reported as what it is.
+It also answers whether ANYTHING tracks this branch - a PR, a mention in any note on the baseline
+(by its bare name, so origin/x counts as named wherever x is), or a row in the branch registry
+(branch_accounting in src/docs/development/upstream-map.yaml), printed with its class and note and
+marked STALE when the branch has moved past the row's tip. When nothing does, it prints the remedy
+rather than a finding, because a report gets skimmed and an instruction gets acted on. An
+integration branch is not an orphan and is reported as what it is.
 
   bin/inflight.mjs branch origin/feats/ks-streams-reconciled`,
         run: (args, emit) => {
