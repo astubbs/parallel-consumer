@@ -864,3 +864,83 @@ distribution download got HTTP 429 from Central before any test ran.
 
 **Recorded, not diagnosed.**
 <!-- post-merge: checked-end -->
+
+## ANSWERED for this seed, 2026-12-23: the image swap did not make it fail - it fails at a similar rate on both brokers
+
+The experiment the 2026-12-19 sighting above asked for, run on one local box. Seed
+`8648786464029030083` was replayed on both trees, alternating arm by arm, one run at a time, and
+only `ChaosChurnStormIT` ran in each invocation:
+
+- **New arm**: `e1b785296`, the squash of astubbs/parallel-consumer#290. Broker
+  `apache/kafka:3.9.2`, in KRaft mode.
+- **Old arm**: `844461b75`, its parent. Broker `confluentinc/cp-kafka:7.9.0`, in ZooKeeper mode,
+  since `requiresKraft` is false below CP 8.
+
+The two commits differ only by that PR. Its broker change is a bundle rather than one term: the
+image, ZooKeeper to KRaft, the `org.testcontainers.kafka.KafkaContainer` class, and
+`auto.create.topics.enable=false`. This experiment cannot separate those terms, and it did not need
+to.
+
+    ./mvnw --batch-mode -Pci -pl parallel-consumer-core -am verify -DskipUTs=true \
+      -Dincluded.groups=chaos -Dexcluded.groups= -Dit.test=ChaosChurnStormIT \
+      -Dfailsafe.failIfNoSpecifiedTests=false -Dchaos.seed=8648786464029030083
+
+| Arm | Outer-wait failures | Passing runs | Failing runs |
+|---|---|---|---|
+| `apache/kafka:3.9.2` | **4 of 12** (runs 1, 2, 5, 6) | 66.4-68.9s | 330.9-345.4s |
+| `cp-kafka:7.9.0` | **3 of 12** (runs 1, 2, 6) | 67.2-69.7s | 330.4-349.8s |
+
+The conditions: an Apple M2 Pro with 12 cores, Docker Desktop, and JDK 17. The build is shared by
+both arms. Run k of one arm always ran next to run k of the other.
+
+**Every failure is the CI sighting's signature, on both brokers.** Each one is the same
+`ConditionTimeoutException` on `all messages consumed under churn`, with the same readings:
+
+- `violations (0)`, with no gating detector firing.
+- 46-48 non-gating `CLASS2_STALL/LAG_STAGNATION` observations over 23-24 distinct partitions. CI
+  had 47 over 24.
+- `maxLagStagnation` of 150.5-152.3s and `maxInstanceStall=0ms`.
+- `consumed` at or near the 100000 target, so the ledger, not the count, is what fell short.
+- `INSTANCE_BUSY_IN_USER_CODE` on instance 0 in four of the seven failures, on both arms. CI had
+  the same observation on the same instance.
+
+**The outcome is bimodal, and the image does not choose the mode.** Every run either passed in
+about 67s, with `maxLagStagnation` near 39s, or failed at the five-minute wait. There was nothing
+in between, and the two arms' passing times overlap to within a second. The seed's schedule is
+fixed, so something outside it chooses the mode. This file's 2026-09-08 local replay already
+showed that one seed's outcome is not deterministic.
+
+**What chose the mode is suggested, not established.** The box was not idle: other sessions' work
+was running on it, including containers I did not start. The runner started recording the 1-minute
+load average only from pair 2:
+
+- Pair 2 failed with the load starting at 20.8 and 33.6. Pair 1's was not recorded, but the box
+  read 20.6 (15-minute 24.9) just after it.
+- Pair 6 failed starting at about 12.
+- In pair 5, the new-image run failed at 11.5, then the old-image run passed at 10.6.
+- The other passes started at 6.2-10.2, except one that started at 15.7 and passed.
+
+Failures also bunched in time rather than spreading across the sequence. That points at ambient
+load, which is the confound this file's head already names. But the load was observed, not
+controlled, so no dose-response is claimed. `bin/exp-instance-stall-load-versus-idle.sh` is the
+controlled instrument if that question is worth asking.
+
+**What this establishes, and what it does not:**
+
+- At 12 runs a side, 4 against 3 is no detectable difference between the brokers. The old image
+  reproduces the CI failure exactly, so the image change was **not necessary** for it. This answers
+  the open question in the 2026-12-19 entry as "pre-existing flake on this seed", which is the
+  per-shard gap `test-per-shard-liveness-has-no-gate.md` owns.
+- It **cannot rule out** a small effect of the image on the rate. Twelve runs a side would not
+  separate rates that differ by a few tens of percent.
+- It used one seed. It also says nothing about the hosted runner's conditions beyond the fact that
+  the failure does not need them.
+
+**An instrumentation note for whoever repeats this.** `BrokerIntegrationTest`'s
+`Using Kafka broker image:` INFO line did not appear in any local run's output, so the log alone
+cannot prove which broker ran. The image was proven instead by sampling `docker ps` every 10s
+during each run, and every run showed exactly its own arm's image. The seed was proven by the
+scenario's own `CHAOS W1 churn storm: seed=` line, which appeared in every run.
+
+**Recorded, not diagnosed.** The note stays open: the seed still fails on master's image, and the
+cause behind the bimodality is unexplained.
