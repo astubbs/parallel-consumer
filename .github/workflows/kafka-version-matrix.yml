@@ -1,0 +1,221 @@
+# Copyright (C) 2026 Antony Stubbs and contributors
+
+# Kafka version matrix: the published jar, run on every Kafka 4.x minor.
+#
+# The jar on Maven Central is compiled once, against the pom's default kafka.version, and users run it
+# with whatever kafka-clients they have. The gating compat lanes in maven.yml test that on ONE pinned
+# 4.x release. This runs the same two as-published lanes - bin/ci-built-against-default-run-on-kafka.sh
+# `unit` and `integration`, which build once with no override and then run the test goals with only the
+# test classpath moved - on the latest patch of every 4.x minor, plus the newest kafka-clients release
+# whatever its major. astubbs/parallel-consumer#539 was a moved class in 4.4.0; nothing pins which minor
+# the next one lands in.
+#
+# RESOLVED AT RUN TIME, NOT WRITTEN DOWN. Both lists are read from kafka-clients' maven-metadata.xml on
+# every run, so a new patch or minor joins the matrix without an edit and the list cannot go stale. The
+# opposite trade from maven.yml's pinned compat version, deliberately: a gate must give the same answer
+# on an unchanged tree, a weekly survey must not. If resolution fails, the resolve job fails and says
+# why - an empty or partial matrix that went green would be a survey of nothing.
+#
+# NOT A REQUIRED CHECK, and must not become one: its answer changes when Kafka releases, not when the
+# tree does, so requiring it would let an upstream release block every PR.
+#
+# BROKER. The integration half runs its broker from apache/kafka:<the kafka-clients version>, which is
+# BrokerIntegrationTest's mapping (it reads the client's own version resource). Each integration job
+# first checks Docker Hub for that tag: a missing image fails the job naming it as infrastructure, not
+# as a Kafka incompatibility. The tag check uses Hub's API rather than a pull, which the anonymous pull
+# rate limit counts.
+#
+# Caches: the per-version dependency keys maven.yml's compat lanes use (docs/ci.md, "Per-version
+# dependency caches"), so a scheduled run on master seeds entries every PR can restore, plus the
+# wrapper-distribution cache under maven.yml's key, restored and saved on a miss. docs/ci.md owns this
+# workflow's description.
+
+name: Kafka version matrix
+
+on:
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/kafka-version-matrix.yml'
+      - 'bin/ci-built-against-default-run-on-kafka.sh'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  resolve:
+    name: "kafka matrix: resolve versions"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      kafka: ${{ steps.resolve.outputs.kafka }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Resolve the latest patch of every 4.x minor, and the newest release
+        id: resolve
+        # Every lookup that can come back empty or fail is TESTED, never left to `set -e`: an assignment
+        # from a failing pipeline (grep matching nothing exits 1, and pipefail passes that on) aborts the
+        # script on that line, so an `::error::` written on the next line never prints and the job fails
+        # without saying why. Hence the `|| true` on the greps and the `if !` around each curl.
+        run: |
+          set -euo pipefail
+          central=https://repo1.maven.org/maven2/org/apache/kafka
+          if ! metadata="$(curl -fsS --retry 3 --retry-all-errors "$central/kafka-clients/maven-metadata.xml")"; then
+            echo "::error::could not fetch $central/kafka-clients/maven-metadata.xml"
+            exit 1
+          fi
+          # Release versions only (x.y.z); anything with a qualifier is skipped.
+          releases="$(printf '%s\n' "$metadata" \
+            | sed -n 's:.*<version>\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)</version>.*:\1:p' | sort -uV)"
+          if [ -z "$releases" ]; then
+            echo "::error::no release versions parsed from $central/kafka-clients/maven-metadata.xml"
+            exit 1
+          fi
+          # Input is version-sorted, so the last patch seen for each minor is its latest.
+          per_minor="$(printf '%s\n' "$releases" | { grep '^4\.' || true; } \
+            | awk -F. '{ latest[$1 "." $2] = $0 } END { for (m in latest) print latest[m] }')"
+          if [ -z "$per_minor" ]; then
+            echo "::error::no 4.x kafka-clients release found in the metadata - refusing to run an empty matrix"
+            exit 1
+          fi
+          newest="$(printf '%s\n' "$releases" | tail -n 1)"
+          versions="$(printf '%s\n%s\n' "$per_minor" "$newest" | sort -uV)"
+
+          # The examples pin Jackson for kafka-streams 3.9 (jackson.examples.version in the examples
+          # parent). kafka-streams 4.x wants newer, so each version gets the higher of the two -
+          # what maven.yml's compat lanes pass by hand for their pinned version.
+          examples_jackson="$(sed -n 's:.*<jackson.examples.version>\(.*\)</jackson.examples.version>.*:\1:p' \
+            parallel-consumer-examples/pom.xml)"
+          if [ -z "$examples_jackson" ]; then
+            echo "::error::could not read jackson.examples.version from parallel-consumer-examples/pom.xml"
+            exit 1
+          fi
+          entries=""
+          for v in $versions; do
+            if ! streams_pom="$(curl -fsS --retry 3 --retry-all-errors "$central/kafka-streams/$v/kafka-streams-$v.pom")"; then
+              echo "::error::could not fetch kafka-streams $v's pom from $central/kafka-streams/$v/"
+              exit 1
+            fi
+            streams_jackson="$(printf '%s' "$streams_pom" | tr -d ' \n' \
+              | { grep -oE '<artifactId>jackson-databind</artifactId><version>[^<]+' || true; } \
+              | sed 's:.*<version>::')"
+            if [ -z "$streams_jackson" ]; then
+              echo "::error::could not read kafka-streams $v's jackson-databind version"
+              exit 1
+            fi
+            jackson="$(printf '%s\n%s\n' "$examples_jackson" "$streams_jackson" | sort -V | tail -n 1)"
+            entries="$entries$(jq -cn --arg v "$v" --arg j "$jackson" '{version: $v, jackson: $j}')"$'\n'
+          done
+          kafka="$(printf '%s' "$entries" | jq -cs .)"
+          echo "kafka=$kafka" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Kafka versions under test"
+            echo
+            echo "| kafka-clients | Jackson for the examples |"
+            echo "|---|---|"
+            printf '%s' "$kafka" | jq -r '.[] | "| \(.version) | \(.jackson) |"'
+            echo
+            echo "Newest kafka-clients release: $newest"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "resolved: $kafka"
+
+  as-published:
+    needs: resolve
+    strategy:
+      fail-fast: false
+      # The repo shares a 20-concurrent-job cap with maven.yml's lanes; a PR that edits this file runs
+      # both, and this matrix should not starve the gating ones.
+      max-parallel: 6
+      matrix:
+        kafka: ${{ fromJSON(needs.resolve.outputs.kafka) }}
+        suite: [ unit, integration ]
+    name: "kafka matrix: built on default, run on ${{ matrix.kafka.version }} - ${{ matrix.suite }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.suite == 'integration' && 75 || 25 }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          # No `cache: maven` - see the caching strategy note at the top of maven.yml
+      - name: Restore Maven cache (per Kafka version)
+        id: deps-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository
+          key: maven-deps-kafka-${{ matrix.kafka.version }}-run-on-${{ matrix.suite }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-deps-kafka-${{ matrix.kafka.version }}-run-on-${{ matrix.suite }}-
+            setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}
+            setup-java-Linux-x64-maven-
+      - name: Restore Maven wrapper distribution
+        id: wrapper-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+      - name: Check the broker image exists
+        if: matrix.suite == 'integration'
+        env:
+          KAFKA_VERSION: ${{ matrix.kafka.version }}
+        run: |
+          set -euo pipefail
+          # `|| true`: on a connection failure curl still prints 000 but exits non-zero, which `set -e`
+          # would turn into an unexplained failure before the warning branch below could run.
+          status="$(curl -s -o /dev/null -w '%{http_code}' --retry 3 \
+            "https://hub.docker.com/v2/repositories/apache/kafka/tags/$KAFKA_VERSION")" || true
+          case "$status" in
+            200) echo "apache/kafka:$KAFKA_VERSION is published" ;;
+            404)
+              echo "::error::INFRASTRUCTURE, not a Kafka incompatibility: apache/kafka:$KAFKA_VERSION is not published on Docker Hub, so this version's integration suite cannot start a broker. The unit half still ran."
+              exit 1
+              ;;
+            *) echo "::warning::Docker Hub answered $status for apache/kafka:$KAFKA_VERSION - could not confirm the tag; letting Testcontainers try the pull" ;;
+          esac
+      - name: Built on the default Kafka, run on ${{ matrix.kafka.version }} (${{ matrix.suite }})
+        env:
+          KAFKA_VERSION: ${{ matrix.kafka.version }}
+          JACKSON_VERSION: ${{ matrix.kafka.jackson }}
+          SUITE: ${{ matrix.suite }}
+        run: |
+          extra=()
+          if [ "$SUITE" = integration ]; then extra=(-DforkCount=4 -DreuseForks=true); fi
+          bin/ci-built-against-default-run-on-kafka.sh "$KAFKA_VERSION" "$SUITE" \
+            -Djackson.examples.version="$JACKSON_VERSION" "${extra[@]}"
+      - name: Which broker image ran
+        if: always() && matrix.suite == 'integration'
+        run: docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^apache/kafka:' || echo "no apache/kafka image was pulled"
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: reports-kafka-${{ matrix.kafka.version }}-${{ matrix.suite }}
+          path: '**/target/*-reports/*.xml'
+          retention-days: 14
+      - name: Drop this project's own SNAPSHOT jars before saving
+        if: success() && steps.deps-cache.outputs.cache-hit != 'true'
+        run: rm -rf ~/.m2/repository/bz/stub/parallelconsumer
+      - name: Save Maven cache (per Kafka version)
+        if: success() && steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.m2/repository
+          key: maven-deps-kafka-${{ matrix.kafka.version }}-run-on-${{ matrix.suite }}-${{ hashFiles('**/pom.xml') }}
+      # Same key and save-on-miss as maven.yml's prepare-deps, so both workflows share one entry. This
+      # workflow has no prepare-deps to seed it, and a PR run sees only its own scope and master's, so
+      # without this save a cold key means every job downloads the distribution from Central - the
+      # HTTP 429 exposure the wrapper cache exists to remove. Concurrent jobs racing to save the same
+      # key is harmless: the losers' save warns and does nothing.
+      - name: Save Maven wrapper distribution
+        if: success() && steps.wrapper-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}

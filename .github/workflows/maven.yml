@@ -1,7 +1,7 @@
 # PR builds:
 #   Default Kafka version (3.9.1) split into unit, integration, and performance
-#   suites in parallel for fast feedback, plus an experimental Kafka 4.x
-#   compatibility check.
+#   suites in parallel for fast feedback, plus Kafka 4.x compatibility lanes
+#   that gate like the 3.9 ones.
 #
 # Push builds (master):
 #   Single full build on default Kafka version (3.9.1) to gate SNAPSHOT publishing.
@@ -11,6 +11,16 @@
 #   prepare-deps rotating cache. Do NOT use setup-java's built-in `cache: maven`
 #   anywhere - its immutable keys can freeze an incomplete cache permanently.
 #   See docs/solutions/build-errors/maven-central-timeout-azure-west-regions-2026-04-21.md
+#   The Maven DISTRIBUTION the wrapper runs is a second, separate cache (~/.m2/wrapper): prepare-deps
+#   saves it once per wrapper version and every job that runs ./mvnw restores it before its first
+#   call - otherwise each job downloads apache-maven-*-bin.zip from Central, and Central answers
+#   HTTP 429 often enough to fail a lane before any test runs. Its own key, not a second path on the
+#   repository cache: that cache's key is shared with dependency-audit.yml, perf-baseline.yml and
+#   quarantine-lane.yml, and actions/cache matches on the path list, so changing it there would cold-
+#   miss all three.
+#   The Kafka 4.x compat lanes add a THIRD kind: their own dependency cache per Kafka version, so the
+#   4.x set is not resolved from Central every run and prepare-deps stays the default set's size. The
+#   comment on test-kafka-compat says why; docs/ci.md owns the key scheme.
 
 name: CI
 
@@ -86,14 +96,67 @@ jobs:
           key: setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
             setup-java-Linux-x64-maven-
+      - name: Restore Maven wrapper distribution
+        id: wrapper-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - name: Download all dependencies
         run: ./mvnw --batch-mode -Pci dependency:go-offline -DincludeScope=test -U
+      # go-offline resolves dependencies and plugins but NOT maven-compiler-plugin's
+      # annotationProcessorPaths (auto-service, Lombok, Jabel, Error Prone, NullAway and their
+      # transitives), so every compiling job fetched those from Central and a 429 on one failed the
+      # compile ("Resolution of annotationProcessorPath dependencies failed"). The coordinates come from
+      # the effective pom, so a version bump needs no edit here. They go into a throwaway pom resolved
+      # with `dependency:tree -Dverbose`, NOT `dependency:get`: the compiler reads the pom of every
+      # version in the graph, conflict losers included (auto-common's guava 31.0.1-jre beside the
+      # winning 32.0.1-jre), and dependency:get skips losers - it was tried first and the next run
+      # failed on exactly that pom. The verbose tree keeps losers, so it reads them. An empty
+      # coordinate list fails the step: it means the parse broke, not that nothing is needed.
+      # Both generated files go under RUNNER_TEMP, OUTSIDE the checkout: a pom.xml anywhere in the
+      # workspace is matched by hashFiles('**/pom.xml'), which would give the cache saved below a
+      # different key from the one every downstream job restores - observed on run 50718877842.
+      - name: Download the compiler's annotation processor paths
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/annotation-processor-paths"
+          mkdir -p "$work"
+          ./mvnw --batch-mode -q -Pci -N help:effective-pom -Doutput="$work/effective-pom.xml"
+          python3 - "$work/effective-pom.xml" > "$work/pom.xml" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          m = '{http://maven.apache.org/POM/4.0.0}'
+          seen = []
+          for paths in ET.parse(sys.argv[1]).getroot().iter(m + 'annotationProcessorPaths'):
+              for path in paths:
+                  c = tuple(path.findtext(m + k) or '' for k in ('groupId', 'artifactId', 'version'))
+                  if all(c) and c not in seen:
+                      seen.append(c)
+          if not seen:
+              sys.exit('no annotationProcessorPaths found in the effective pom - the parse is broken')
+          for g, a, v in seen:
+              print(f'{g}:{a}:{v}', file=sys.stderr)
+          deps = ''.join(f'<dependency><groupId>{g}</groupId><artifactId>{a}</artifactId>'
+                         f'<version>{v}</version></dependency>' for g, a, v in seen)
+          print('<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>'
+                '<groupId>local.ci</groupId><artifactId>annotation-processor-paths</artifactId>'
+                f'<version>0</version><packaging>pom</packaging><dependencies>{deps}</dependencies></project>')
+          PY
+          ./mvnw --batch-mode -q -f "$work/pom.xml" dependency:resolve dependency:tree -Dverbose=true
       - name: Save Maven cache (rotating key)
         if: success()
         uses: actions/cache/save@v4
         with:
           path: ~/.m2/repository
           key: setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}-${{ github.run_id }}
+      # Saved only on a miss: the key changes only when the wrapper's distributionUrl does, and an
+      # immutable key is safe here because ./mvnw has just run successfully out of this directory.
+      - name: Save Maven wrapper distribution
+        if: success() && steps.wrapper-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
 
   # ── PR Builds ──────────────────────────────────────────────────────────
 
@@ -296,6 +359,11 @@ jobs:
           key: setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
             setup-java-Linux-x64-maven-
+      - name: Restore Maven wrapper distribution
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - name: ${{ matrix.name }}
         # ce-optimize harness: a dispatch naming a suite runs only that suite's entries; the other
         # matrix jobs still spin up (a job-level `if` cannot read `matrix`) but do nothing.
@@ -565,8 +633,9 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
 
   # Kafka 4.x compatibility check: the unit and integration suites, compiled and run against kafka-clients 4.x
-  # and a Kafka 4 broker. Non-blocking (continue-on-error) while it settles; promote it to required checks
-  # once it has a green record - that is a master-ruleset edit plus deleting `continue-on-error` below.
+  # and a Kafka 4 broker. GATING, like the 3.9 lanes: no `continue-on-error`, and all five contexts belong
+  # in the master ruleset's required checks. They were advisory while astubbs#542 built them; docs/ci.md,
+  # "Which checks are required", owns the promotion and the five names.
   #
   # THREE JOBS, MIRRORING THE 3.9 LANES IN THE `test` MATRIX ABOVE, and through the same two scripts - so
   # the 4.x lanes select exactly the tests the 3.9 lanes do and cannot drift from them. It used to be one
@@ -586,21 +655,37 @@ jobs:
   # answer under an unchanged tree. Bump it per Kafka release. The Jackson override exists because the
   # examples pin Jackson for kafka-streams 3.9 (see jackson.examples.version in the examples parent), and
   # kafka-streams 4.4 depends on 2.21.7, which the upper-bound enforcer rule rightly refuses to downgrade.
+  #
+  # ITS OWN DEPENDENCY CACHE, PER KAFKA VERSION AND PER DEPENDENCY SET. prepare-deps warms only the
+  # default Kafka's set, so without this every run of these lanes resolved kafka-clients 4.4.0,
+  # Jackson 2.21.7 and the rest live from Central - about a hundred downloads per job, and one lane
+  # timed out on it. Each job restores `maven-deps-kafka-<version>-<deps>-<pom hash>` and saves it
+  # after a green run, so these lanes pay for the 4.x set once and no other job waits on it.
+  # `deps` separates the sets: a unit lane resolves fewer artifacts than an integration one, and a
+  # shared key would let whichever finished first save a subset the other then hits on forever and
+  # never completes. Same path (`~/.m2/repository`) as the shared cache, so the restore-keys fallback
+  # to it works and the shared key's path-list version is untouched. docs/ci.md owns the scheme
+  # ("Per-version dependency caches"); kafka-version-matrix.yml uses the same keys.
   test-kafka-compat:
     if: github.event_name == 'pull_request'
     needs: prepare-deps
+    env:
+      KAFKA_COMPAT_VERSION: "4.4.0"
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: "compat: kafka 4.x - Unit Tests"
             cmd: "bin/ci-unit-test.sh"
+            deps: build-unit
             timeout: 15
           - name: "compat: kafka 4.x - Integration Tests (heavy)"
             cmd: "INTEGRATION_SHARD=heavy bin/ci-integration-test.sh -DforkCount=4 -DreuseForks=true"
+            deps: build-integration
             timeout: 60
           - name: "compat: kafka 4.x - Integration Tests"
             cmd: "INTEGRATION_SHARD=rest bin/ci-integration-test.sh -DforkCount=4 -DreuseForks=true"
+            deps: build-integration
             timeout: 60
           # The two below test a DIFFERENT thing from the three above, and the one users are actually in:
           # the jar is built against the pom's default Kafka and only the test classpath moves to 4.x,
@@ -609,30 +694,51 @@ jobs:
           # astubbs/parallel-consumer#539. The script's header owns the reasoning and proves, from the
           # test reports, that the 4.x client really was on the classpath.
           - name: "compat: built on 3.9, run on kafka 4.x - Unit Tests"
-            cmd: "bin/ci-built-against-default-run-on-kafka.sh 4.4.0 unit"
+            cmd: "bin/ci-built-against-default-run-on-kafka.sh \"$KAFKA_COMPAT_VERSION\" unit"
+            deps: run-on-unit
             timeout: 25
           - name: "compat: built on 3.9, run on kafka 4.x - Integration Tests"
-            cmd: "bin/ci-built-against-default-run-on-kafka.sh 4.4.0 integration -DforkCount=4 -DreuseForks=true"
+            cmd: "bin/ci-built-against-default-run-on-kafka.sh \"$KAFKA_COMPAT_VERSION\" integration -DforkCount=4 -DreuseForks=true"
+            deps: run-on-integration
             timeout: 75
     name: "${{ matrix.name }}"
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.timeout }}
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
-      - name: Restore Maven cache
+      - name: Restore Maven cache (per Kafka version)
+        id: deps-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}
+          key: maven-deps-kafka-${{ env.KAFKA_COMPAT_VERSION }}-${{ matrix.deps }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
+            maven-deps-kafka-${{ env.KAFKA_COMPAT_VERSION }}-${{ matrix.deps }}-
+            setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}
             setup-java-Linux-x64-maven-
+      - name: Restore Maven wrapper distribution
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - name: Build and Test (Kafka 4.x)
-        run: ${{ matrix.cmd }} -Dkafka.version=4.4.0 -Djackson.examples.version=2.21.7
+        run: ${{ matrix.cmd }} -Dkafka.version="$KAFKA_COMPAT_VERSION" -Djackson.examples.version=2.21.7
+      # Only after a green run, so the entry holds everything the lane resolved; only on a miss of the
+      # exact key, because a cache key is immutable. This project's own SNAPSHOT jars, which the
+      # build just installed, are dropped first: they are rebuilt every run and would only stale.
+      - name: Drop this project's own SNAPSHOT jars before saving
+        if: success() && steps.deps-cache.outputs.cache-hit != 'true'
+        run: rm -rf ~/.m2/repository/bz/stub/parallelconsumer
+      - name: Save Maven cache (per Kafka version)
+        if: success() && steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.m2/repository
+          key: maven-deps-kafka-${{ env.KAFKA_COMPAT_VERSION }}-${{ matrix.deps }}-${{ hashFiles('**/pom.xml') }}
       # Same inert-`**` fix as the `test` matrix upload, whose step comment carries the reasoning.
       - name: Collect jacoco report files for Codecov
         if: always()
@@ -932,6 +1038,12 @@ jobs:
           key: setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
             setup-java-Linux-x64-maven-
+      - name: Restore Maven wrapper distribution
+        if: ${{ !cancelled() && env.CVE_SCAN_CREDENTIALS_PRESENT == 'true' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
 
       # Before the guard runs, prove the guard still works - the sequencing repo-hygiene.yml uses
       # (bin/check-all.sh runs every self-test ahead of the gates). A guard nobody has watched fail
@@ -1083,6 +1195,11 @@ jobs:
           key: setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
             setup-java-Linux-x64-maven-
+      - name: Restore Maven wrapper distribution
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
 
       - name: Self-test the mutation verdict
         # Ahead of the lane it protects, the same ordering repo-hygiene.yml uses.
@@ -1165,6 +1282,11 @@ jobs:
           key: setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
             setup-java-Linux-x64-maven-
+      - name: Restore Maven wrapper distribution
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
 
       # Meta's Infer, every Java checker it ships - not just RacerD. RacerD is the only detector here
       # that finds races WITHOUT being told where to look: Error Prone's GuardedBy only fires where
@@ -1369,6 +1491,11 @@ jobs:
           key: setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
             setup-java-Linux-x64-maven-
+      - name: Restore Maven wrapper distribution
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - name: Build and Test
         run: bin/ci-build.sh
       # PER-SUITE FLAGS, MATCHING THE PR LANE - because the base and the head have to be measured

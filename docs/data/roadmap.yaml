@@ -212,9 +212,9 @@ entries:
     stage: idea
     stage_detail: >-
       The run-against half has a first slice: astubbs#542 made the 0.6 jar, still built against
-      Kafka 3.9.2 on Java 8 bytecode, load and run on kafka-clients 4.4, and added non-blocking CI
-      lanes that test it both recompiled against 4.4 and as published. The build half has not
-      started: astubbs#53 shows the tree compiles at release 17 with Jabel removed, but the target
+      Kafka 3.9.2 on Java 8 bytecode, load and run on kafka-clients 4.4, and added CI lanes,
+      now required checks, that test it both recompiled against 4.4 and as published. The build
+      half has not started: astubbs#53 shows the tree compiles at release 17 with Jabel removed, but the target
       is Java 11 with Kafka 4 clients and that draft is exploration, not the implementation.
     why_now: A recent constraint rather than long-standing debt, and one an adopter on a modern JDK hits immediately.
     done_when: The library builds and runs on the current Java LTS and against Kafka 4.x.
