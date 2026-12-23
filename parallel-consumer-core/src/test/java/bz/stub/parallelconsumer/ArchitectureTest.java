@@ -93,8 +93,8 @@ class ArchitectureTest {
      * <p>
      * astubbs#539: Kafka 4.4.0 moved {@code CloseableIterator} and {@code ByteBufferInputStream} from there into
      * {@code common.utils.internals}, and a PC jar built against 3.9 died with {@link NoClassDefFoundError} on its
-     * first control-loop pass. The {@code compat: kafka 4.x} lane compiles against 4.4 but is non-blocking, so this
-     * rule is the guard that fails a build - and it fails in the unit suite, without a second Kafka version on hand.
+     * first control-loop pass. The {@code compat: kafka 4.x} lanes catch that against 4.4, but only on a PR; this rule
+     * fails the build wherever the unit suite runs, without a second Kafka version on hand.
      * Adding to the exemption is a decision to take on that risk, not a way to pass.
      * <p>
      * The prefix match is deliberate: it also covers {@code common.utils.internals}, where those classes went.

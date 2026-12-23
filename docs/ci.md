@@ -61,11 +61,12 @@ document. This section is the detail behind it.
 
 - **`maven.yml`** - build and test on every push/PR. PRs run two tiers in parallel: split suites on
   the pom's default Kafka version (`bin/ci-unit-test.sh`, `bin/ci-integration-test.sh`,
-  `bin/performance-test.sh`) for fast feedback, and an experimental Kafka 4.x compatibility check
-  (`bin/ci-build.sh`). It also carries the **`Chaos Pain Suite`**, the per-PR ambient tripwire,
-  as four shard jobs (`Chaos Pain Suite 1/4` to `4/4`) - it moved here from the self-hosted box on
-  2026-08-26 and was split on 2026-09-03; see
-  ["Chaos does not need the self-hosted box"](#chaos-does-not-need-the-self-hosted-box) and
+  `bin/performance-test.sh`) for fast feedback, and the Kafka 4.x compatibility lanes
+  (`test-kafka-compat`, five jobs, gating - see
+  ["The Kafka 4.x compat lanes are gating"](#the-kafka-4x-compat-lanes-are-gating)). It also
+  carries the **`Chaos Pain Suite`**, the per-PR ambient tripwire, as four shard jobs
+  (`Chaos Pain Suite 1/4` to `4/4`) - it moved here from the self-hosted box on 2026-08-26
+  and was split on 2026-09-03; see ["Chaos does not need the self-hosted box"](#chaos-does-not-need-the-self-hosted-box) and
   ["Chaos runs as four shards"](#chaos-runs-as-four-shards). Every shard is
   **gating**, like the job they replaced: a chaos RED is a real finding. The **`Integration
   Tests`** lane is likewise two gating shards since astubbs#442 - a named heavy set and a
@@ -88,7 +89,18 @@ document. This section is the detail behind it.
   a prefix-key cache restore, and go red honestly if they genuinely cannot resolve. Push to
   master runs a single full `bin/ci-build.sh` on the default Kafka version to gate SNAPSHOT
   publishing. All jobs use explicit `cache/restore` with rotating keys from the `prepare-deps`
-  job - never `setup-java cache: 'maven'`.
+  job - never `setup-java cache: 'maven'`. The Maven distribution `./mvnw` runs is a second,
+  separately keyed cache (`~/.m2/wrapper`), because Central rate-limits its download with HTTP 429;
+  the header comment of `maven.yml` owns why it is not a second path on the dependency cache.
+  `prepare-deps` warms that cache with `dependency:go-offline` **plus** the artifacts go-offline
+  never resolves because a plugin fetches them for itself at run time: the compiler's annotation
+  processor paths, the surefire/failsafe JUnit Platform provider, and SpotBugs' detector plugins.
+  The comment above that step in `maven.yml` owns the list and why each is there. **A `Downloaded
+  from central` line in a job that restored this cache is a gap in that warm**, not noise - every
+  such download is a Central 429 or read timeout waiting to fail the lane.
+- **`kafka-version-matrix.yml`** - the published jar, run on the latest patch of every Kafka 4.x minor
+  and the newest `kafka-clients`, resolved at run time; weekly, on dispatch, and on PRs that edit it
+  or its lane script. Not required - see ["The Kafka version matrix"](#the-kafka-version-matrix).
 - **`publish.yml`** - publishes to Maven Central on every push to `master`. The pom version is the
   source of truth: `-SNAPSHOT` versions deploy as snapshots, non-snapshot versions deploy as full
   releases (and create a git tag + GitHub release). See [`docs/releasing.md`](releasing.md).
@@ -322,9 +334,8 @@ every other PR) and not after (nothing merges). The live instance of this is
 |---|---|
 | `Mutation Tests (PIT, PR-scoped)` | **Requiring it would be vacuous, and there is now a second, independent reason it must stay out.** *Vacuous:* both steps of the job carry `continue-on-error: true`, so a PIT verdict cannot fail the check whatever the ruleset says. The property worth gating is that the lane could not measure anything, which `bin/ci-mutation-test.sh` signals through its own exit codes rather than by finding survivors; gating that means removing `continue-on-error` first, which is a code change, not a ruleset edit. *Runtime:* PIT is bimodal - about 11 seconds when nothing in scope changed, up to ~20 minutes when it mutates - and a required check blocks the merge until the job it belongs to finishes. A lane whose outcome is deliberately advisory must not gate with its runtime either, which is why it is its own job again rather than steps of `scan: repo` (see ["A required check must not wait on a non-gating lane"](#a-required-check-must-not-wait-on-a-non-gating-lane)) |
 | `deps: whole-tree CVE scan` | **Deliberately not required since 2026-09-09.** A finding must show as a red check without blocking a merge nothing in the PR can fix; the fix is an `excludeVulnerabilityIds` entry with a retirement condition or a dependency change, on its own PR. It came out of `scan: repo` for that reason: a job emits one check, and a step under `continue-on-error` reports green, which hides the finding rather than surfacing it. The scheduled lane in `dependency-audit.yml` still fails on a finding |
+| `kafka matrix: ...` (`kafka-version-matrix.yml`) | Its version list is resolved from Central at run time, so its answer changes when Kafka releases rather than when the tree does - requiring it would let an upstream release block every PR. See ["The Kafka version matrix"](#the-kafka-version-matrix) |
 | `Performance (optional)` | The self-hosted lane is dispatch-only, so this context is never produced on a PR. Requiring it would block every PR permanently |
-| `compat: kafka 4.x - Unit Tests`, `compat: kafka 4.x - Integration Tests (heavy)`, `compat: kafka 4.x - Integration Tests` | The 3.9 unit and integration lanes again, through the same scripts, with `-Dkafka.version=4.4.0` and a Kafka 4 broker. `continue-on-error: true` while they build a record - switched back on by astubbs#539 after being off since the 4.x build stopped compiling, and split from one unsharded job into these three so they finish with the 3.9 lanes. Promote them once they have run green on enough PRs to trust: add the three names to the master ruleset and delete `continue-on-error`. Requiring them before that would block merges on lanes nobody has seen pass |
-| `compat: built on 3.9, run on kafka 4.x - Unit Tests`, `compat: built on 3.9, run on kafka 4.x - Integration Tests` | **The configuration a Kafka 4 user is actually in**: the published jar is compiled once, against the pom's default Kafka, and they run it with a newer `kafka-clients`. `bin/ci-built-against-default-run-on-kafka.sh` builds with no override, then invokes the surefire or failsafe *goals* directly with `-Dkafka.version=4.4.0`, so nothing is recompiled and only the test classpath moves. The three lanes above recompile, so they prove "compiled against 4.x, run on 4.x" and would have passed over the moved classes that broke 0.6.0.0 on 4.4.0 (astubbs#539). The script fails if any test report lacks the 4.x client jar on its classpath, and names any test whose recorded failure is a linkage error such as `NoSuchMethodError`. Same `continue-on-error` and the same promotion step as the row above |
 | `full build (master)` | Push-only; never produced on a PR |
 | `Analyze (actions)`, `Analyze (java-kotlin)`, `Analyze (python)` | The `CodeQL` aggregate above is already required and covers all three |
 
@@ -338,6 +349,97 @@ the advice recorded at the time: it had been red for much of 2026-08-25 on a tim
 detector responsible was demoted to non-gating only the day after. The owner's call was that a red
 chaos check is a real finding and will be fixed as one. Read a red there as a bug to investigate, not
 as the gate misbehaving.
+
+#### The Kafka 4.x compat lanes are gating
+
+**All five `test-kafka-compat` jobs are required checks**, promoted on the owner's call once
+astubbs#542, which built them, had merged. They were `continue-on-error` while that PR settled them;
+the workflow no longer carries it, and the ruleset needs these five contexts, exactly as GitHub
+renders them:
+
+- `compat: kafka 4.x - Unit Tests`
+- `compat: kafka 4.x - Integration Tests (heavy)`
+- `compat: kafka 4.x - Integration Tests`
+- `compat: built on 3.9, run on kafka 4.x - Unit Tests`
+- `compat: built on 3.9, run on kafka 4.x - Integration Tests`
+
+They answer two different questions, and a red one is a Kafka 4 incompatibility to investigate, not
+a lane to demote:
+
+- **`compat: kafka 4.x - ...`** are the 3.9 unit and integration lanes again, through the same
+  scripts, with `-Dkafka.version=4.4.0` and a Kafka 4 broker: "compiled against 4.x, runs on 4.x".
+  They were one unsharded job until astubbs#539, split three ways so they finish with the 3.9 lanes.
+- **`compat: built on 3.9, run on kafka 4.x - ...`** are **the configuration a Kafka 4 user is
+  actually in**: the published jar is compiled once, against the pom's default Kafka, and run with a
+  newer `kafka-clients`. `bin/ci-built-against-default-run-on-kafka.sh` builds with no override, then
+  invokes the surefire or failsafe *goals* directly with `-Dkafka.version=4.4.0`, so nothing is
+  recompiled and only the test classpath moves. The recompiling lanes would have passed over the
+  moved classes that broke 0.6.0.0 on 4.4.0 (astubbs#539). The script fails if any test report lacks
+  the 4.x client jar on its classpath, and names any test whose recorded failure is a linkage error
+  such as `NoSuchMethodError`.
+
+The pinned version is the job's `KAFKA_COMPAT_VERSION`, one place in `maven.yml`; bump it per Kafka
+release. Every other 4.x minor is the [Kafka version matrix](#the-kafka-version-matrix)'s job.
+
+#### Per-version dependency caches
+
+`prepare-deps` warms the default Kafka's dependency set only, and it is what every PR waits on, so it
+stays that size. A lane that runs on another Kafka version keeps **its own** `~/.m2/repository` cache
+instead, keyed
+
+```
+maven-deps-kafka-<kafka version>-<deps>-<hash of every pom.xml>
+```
+
+restored before the build and saved after a **green** run on a miss of the exact key (a key is
+immutable, so a red run saving a half-resolved set would be read back forever). Before these, every
+compat job resolved `kafka-clients` 4.4.0, Jackson 2.21.7 and the rest - about a hundred artifacts -
+live from Central on every run, and one timed out on it.
+
+- **`<deps>` names the dependency SET, not the job**: `build-unit`, `build-integration`
+  (both integration shards resolve the same set, so they share it), `run-on-unit`,
+  `run-on-integration`. A key shared by a unit and an integration lane would be saved by whichever
+  finished first; if that was the unit lane, the integration lane would hit a subset on every later
+  run, never save, and keep downloading the rest.
+- **The restore falls back** to the same version's older entries (`maven-deps-kafka-<v>-<deps>-`),
+  then to the shared default cache. Same path as the shared cache, so the fallback works and the
+  shared key - whose path list `actions/cache` versions the entry by, and which
+  `dependency-audit.yml`, `perf-baseline.yml` and `quarantine-lane.yml` share - is untouched.
+- **Scope**: a cache saved on a PR is visible to that PR only; one saved on `master` is visible to
+  every PR. The compat lanes run on PRs only, so each PR pays for its 4.x set once, on its first run.
+  The `run-on-*` keys are also what the matrix's weekly run on `master` saves, which is how a new PR
+  can start warm for those two lanes.
+- The project's own `SNAPSHOT` jars, installed by the build, are deleted before the save: they are
+  rebuilt every run.
+- The repository's 10 GB cache budget is already full of rotating `prepare-deps` entries, so LRU
+  eviction applies to these too; an evicted entry is a cold run, not a failure.
+
+#### The Kafka version matrix
+
+**`kafka-version-matrix.yml`** runs the two as-published lanes -
+`bin/ci-built-against-default-run-on-kafka.sh <version> unit` and `... integration` - on the latest
+patch of **every 4.x minor**, plus the newest `kafka-clients` release of any major, deduplicated. The
+gating compat lanes answer for one pinned version; this answers for the rest, because nothing says
+which minor the next moved class (astubbs#539's shape) lands in.
+
+- **Versions are resolved at run time** from `kafka-clients`' `maven-metadata.xml` on Central, so a
+  new patch or minor joins without an edit. The resolve job fails loudly, rather than running an
+  empty or partial matrix, if the metadata cannot be read or holds no 4.x release. The resolved list
+  is in the run's summary.
+- **Jackson for the examples** is resolved per version too: the higher of the examples' pin and the
+  `jackson-databind` that version's `kafka-streams` depends on - what the compat lanes pass by hand
+  for 4.4.0.
+- **The broker** is `apache/kafka:<version>`, from `BrokerIntegrationTest`'s mapping. Each integration
+  job checks Docker Hub for the tag first; **a missing tag fails that job with an error naming it
+  infrastructure**, and the unit half of the same version still runs. A final step prints which
+  `apache/kafka` image actually ran.
+- **Triggers**: weekly (`schedule`), `workflow_dispatch`, and `pull_request` filtered to its own file
+  and the lane script, so an edit to either is tested on its PR. `fail-fast: false`; `max-parallel: 6`
+  so a PR that runs it does not starve the gating lanes of the repo's concurrent-job cap.
+- **Not required, and must not be**: its answer changes when Kafka releases, not when the tree does.
+  A red version is a finding to triage - a linkage error named by
+  `bin/find-linkage-errors-in-test-reports.mjs` is a code incompatibility; a 429, a timeout or a
+  missing image is infrastructure - not a check to fix.
 
 ### The three `claude*` workflows, and which is which
 
