@@ -243,6 +243,31 @@ silence is the answer. On the baseline (`master`, `origin/master`, or a detached
 saying there is nothing to look up goes to stderr; when the terms match nothing, the coverage (which
 terms, how many refs, that an empty result is not proof) goes to stderr for whoever ran it by hand.
 
+## What one branch is, and whether anything tracks it
+
+```
+node bin/inflight.mjs branch origin/feats/ks-streams-wake-on-work
+```
+
+Its PR, whether it is pushed, the session that produced it, what it integrates and what integrates
+it - and then **whether anything records it**. Three records count, each read from the baseline:
+
+- **a PR** whose head is the branch, or that **bases on** it;
+- **a note** under `docs/inflight/` that names it - by its bare name, with or without `origin/`,
+  since notes write `feats/x` while a sweep of the remote asks about `origin/feats/x`;
+- **its row in the branch registry**, `branch_accounting` in
+  [`upstream-map.yaml`](../src/docs/development/upstream-map.yaml), printed with its state, class and
+  note. The registry is the one branch record meant to outlive the branch, so a branch it holds is
+  tracked even when no note names it.
+
+When the registry row's `tip` is not the branch's tip, the page prints a **`STALE`** line before the
+note: the branch has moved since the row was written, so the note may describe different work. It is
+still reported as tracked - a moved branch has a record, it does not have a gap.
+
+Only when none of the three holds - and the branch has work the baseline lacks - does it print
+`TRACKED NOWHERE` and a `FIX` line naming what to write. **A row on your branch does not count until it merges**: like every record here, the registry
+is read from the baseline's copy, never the working tree.
+
 ## Finding work that will be lost if nobody acts
 
 ```

@@ -111,6 +111,11 @@ fork_repo: astubbs/parallel-consumer
 # The tip is required only for `deleted` and `archived`, because for a live branch it is one command
 # away and this section records nothing a command answers.
 #
+# READ by `bin/inflight.mjs branch <ref>`, from the BASELINE's copy of this file: a branch with a row
+# here is reported as tracked, with its class and note, and as STALE when it has moved past `tip`. So
+# a row reaches that answer only once it merges, and `tip`, optional as it is, is what lets the tool
+# tell a reader the note may describe older work.
+#
 # A fork receives branches ONCE, at creation, and never again. This one dates
 # from 2020-11-11, so nothing upstream created afterwards ever arrived. That is
 # why the `upstream/*` mirror below exists rather than being redundant.

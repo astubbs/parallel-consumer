@@ -1320,6 +1320,93 @@ const CHECKS = [
             '        return false'),
     },
     {
+        id: 'a-branch-the-registry-records-is-tracked-not-nowhere',
+        why: 'branch_accounting is the only branch record that outlives the branch, and the tool called its branches TRACKED NOWHERE',
+        run: async (binDir) => {
+            const b = await branches(binDir)
+            const { formatBranch } = await views(binDir)
+            return inRegistryFixture(() => {
+                const g = b.commitGraph()
+                if (!g.ok) return false
+                // Asked by its REMOTE name, which is how a sweep of origin asks; the row holds the bare one.
+                const v = b.branchView(g, 'origin/registered-idea', new Map())
+                const row = v.registry?.row
+                if (!row || row.class !== 'open-idea' || row.state !== 'ours') return false
+                // The quoted note survives its comma, its brace and its escaped quotes intact.
+                if (row.note !== 'Holds the idea, unmerged {still}; the "why" is in the note.') return false
+                if (b.trackingGap(v) !== null) return false
+                const page = formatBranch(v, b.trackingGap(v))
+                return page.includes('branch registry') && page.includes('open-idea')
+                    && page.includes(row.note) && !page.includes('NOWHERE - no PR')
+            })
+        },
+        mutate: (binDir) => patch(join(binDir, 'lib', 'branches.mjs'),
+            '    if (view.registry.row) return null', '    if (false) return null'),
+    },
+    {
+        id: 'a-branch-the-registry-does-not-record-is-still-a-gap',
+        why: 'a reader that matched any row-shaped line - a comment, the next section - would silence the detector for branches nothing tracks',
+        run: async (binDir) => {
+            const b = await branches(binDir)
+            const { formatBranch } = await views(binDir)
+            return inRegistryFixture(() => {
+                const g = b.commitGraph()
+                if (!g.ok) return false
+                // Named only in a commented-out row and in a row under `entries:`, neither of which
+                // is the registry.
+                const v = b.branchView(g, 'origin/unregistered', new Map())
+                if (!v.registry.ok || v.registry.row !== null) return false
+                const gap = b.trackingGap(v)
+                return gap !== null && formatBranch(v, gap).includes('NOWHERE - no PR, no branch note, no registry row')
+            })
+        },
+        mutate: (binDir) => patch(join(binDir, 'lib', 'branches.mjs'),
+            "        if (/^[A-Za-z_]/.test(line)) break",
+            "        if (false) break"),
+    },
+    {
+        id: 'a-registry-row-whose-branch-moved-says-it-is-stale',
+        why: 'a row describes the tip it was written against, and a note read against a moved branch is a confident description of different work',
+        run: async (binDir) => {
+            const b = await branches(binDir)
+            const { formatBranch } = await views(binDir)
+            return inRegistryFixture(({ tips }) => {
+                const g = b.commitGraph()
+                if (!g.ok) return false
+                const moved = b.branchView(g, 'origin/registered-moved', new Map())
+                const current = b.branchView(g, 'origin/registered-idea', new Map())
+                if (moved.registry.tipMatches !== false || current.registry.tipMatches !== true) return false
+                // Still tracked - a moved branch is not an untracked one - but the page says the row is stale.
+                if (b.trackingGap(moved) !== null) return false
+                const page = formatBranch(moved, null)
+                return page.includes('STALE') && page.includes(tips['registered-moved'])
+                    && !formatBranch(current, null).includes('STALE')
+            })
+        },
+        mutate: (binDir) => patch(join(binDir, 'lib', 'branches.mjs'),
+            '        tipMatches: row?.tip ? sha.startsWith(row.tip) : null,',
+            '        tipMatches: row?.tip ? true : null,'),
+    },
+    {
+        id: 'a-note-naming-the-bare-branch-tracks-its-remote-ref',
+        why: 'notes name branches without `origin/`, so matching the ref as typed reported named branches as tracked nowhere',
+        run: async (binDir) => {
+            const b = await branches(binDir)
+            return inRegistryFixture(() => {
+                const g = b.commitGraph()
+                if (!g.ok) return false
+                const v = b.branchView(g, 'origin/named-in-note', new Map())
+                if (!v.mentions.includes('docs/inflight/handoff-branches.md')) return false
+                // The control: a branch no note names must stay unnamed, so widening the match to the
+                // bare name has not turned it into "everything matches".
+                return b.branchView(g, 'origin/unregistered', new Map()).mentions.length === 0
+            })
+        },
+        mutate: (binDir) => patch(join(binDir, 'lib', 'branches.mjs'),
+            "    const mentions = lines(exec('git', ['grep', '-l', '-E', namedPattern(bare), graph.baseline,",
+            "    const mentions = lines(exec('git', ['grep', '-l', '-F', ref, graph.baseline,"),
+    },
+    {
         id: 'a-cache-keyed-on-its-shape-cannot-serve-a-stale-shape',
         why: 'widening the PR field set silently served answers that lacked the new field until the TTL expired',
         // REGRESSION TEST FOR A LIVE MISS. Adding `baseRefName` to the PR query made every branch
@@ -1816,13 +1903,13 @@ const CHECKS = [
             if (r.NOTES_DIR !== 'docs/inflight') return false
             const declarations = readdirSync(join(binDir, 'lib'))
                 .filter((f) => f.endsWith('.mjs'))
-                .filter((f) => /^(export )?const (REPO|NOTES_DIR) = '/m.test(readFileSync(join(binDir, 'lib', f), 'utf8')))
+                .filter((f) => /^(export )?const (REPO|NOTES_DIR|BRANCH_REGISTRY) = '/m.test(readFileSync(join(binDir, 'lib', f), 'utf8')))
             // repo.mjs, and nothing else.
             return declarations.length === 1 && declarations[0] === 'repo.mjs'
         },
         mutate: (binDir) => patch(join(binDir, 'lib', 'branches.mjs'),
-            "import { NOTES_DIR, REPO } from './repo.mjs'",
-            "const REPO = 'astubbs/parallel-consumer'\nimport { NOTES_DIR } from './repo.mjs'"),
+            "import { BRANCH_REGISTRY, NOTES_DIR, REPO } from './repo.mjs'",
+            "const REPO = 'astubbs/parallel-consumer'\nimport { BRANCH_REGISTRY, NOTES_DIR } from './repo.mjs'"),
     },
     // ---------------------------------------------------------------------------------------------
     // THE DOCUMENT CONTEXT QUERY - one `drift` at two costs, over three docs areas and every ref.
@@ -4270,6 +4357,76 @@ function rankNoRegisterFixture() {
     git('update-ref', 'refs/remotes/origin/master', git('rev-parse', 'HEAD'))
     RANK_NO_REGISTER = dir
     return dir
+}
+
+/**
+ * A REPOSITORY WHOSE BASELINE CARRIES A BRANCH REGISTRY, for the checks that `branch` reads it.
+ *
+ * Its own repository, for the reason `rankNoRegisterFixture` gives: the shared fixture's master is
+ * asserted on by count elsewhere, and a manifest landing there would move those counts one phase
+ * later with nothing pointing back here.
+ *
+ *   registered-idea   a row whose `tip` is the branch's tip            - tracked, current
+ *   registered-moved  a row whose `tip` is the branch's PARENT          - tracked, row is stale
+ *   unregistered      no row; named only by a decoy row under `entries:` and in a comment - a gap
+ *   named-in-note     no row; a note on the baseline names it BARE, without `origin/`
+ *
+ * Every branch is also published as `refs/remotes/origin/<name>`, because the bug these checks pin
+ * was invisible locally: the tool matched the ref exactly as given, and the given form was
+ * `origin/<name>` while the records hold the bare name.
+ */
+let REGISTRY = null
+function registryFixture() {
+    if (REGISTRY) return REGISTRY
+    const { dir, git, commit } = windowRepo()
+    const write = (rel, body) => {
+        mkdirSync(join(dir, dirname(rel)), { recursive: true })
+        writeFileSync(join(dir, rel), body)
+    }
+    write('README.md', 'base\n')
+    write('docs/inflight/handoff-branches.md',
+        '# Where the branches went\n\n<!-- inflight-type: task -->\n<!-- inflight-impact: ci -->\n'
+        + '`named-in-note` is the spike, parked.\n')
+    commit('base')
+    const tips = {}
+    for (const name of ['registered-idea', 'registered-moved', 'unregistered', 'named-in-note']) {
+        git('checkout', '-q', '-b', name, 'master')
+        write(`${name}.txt`, `${name}\n`)
+        commit(`work on ${name}`)
+        tips[name] = git('rev-parse', '--short=9', 'HEAD')
+    }
+    // Moves AFTER its row's tip is taken, which is the staleness case.
+    git('checkout', '-q', 'registered-moved')
+    write('registered-moved.txt', 'more\n')
+    commit('moved on after the row was written')
+    git('checkout', '-q', 'master')
+    // The shapes the real manifest uses: a one-line row, a row continued over two lines, a quoted
+    // note carrying a comma, an escaped quote and a brace, and a list value. Plus two decoys that
+    // must NOT count - a commented-out row, and a row-shaped line in the next top-level section.
+    write('src/docs/development/upstream-map.yaml', [
+        'last_swept: 2026-01-01',
+        'branch_accounting:',
+        '  # - {ref: unregistered, state: ours, class: open-idea}',
+        `  - {ref: registered-idea, tip: ${tips['registered-idea']}, state: ours, class: open-idea, see: [astubbs#1, "docs/x.md"],`,
+        '     note: "Holds the idea, unmerged {still}; the \\"why\\" is in the note."}',
+        `  - {ref: registered-moved, tip: ${tips['registered-moved']}, state: ours, class: superseded, note: "Carried elsewhere."}`,
+        '',
+        'entries:',
+        '  - {ref: unregistered, note: "a row-shaped decoy outside the registry"}',
+        '',
+    ].join('\n'))
+    commit('the registry')
+    git('update-ref', 'refs/remotes/origin/master', git('rev-parse', 'HEAD'))
+    for (const name of Object.keys(tips)) git('update-ref', `refs/remotes/origin/${name}`, git('rev-parse', name))
+    REGISTRY = { dir, tips }
+    return REGISTRY
+}
+
+/** Run a predicate with the registry fixture as the working directory. */
+async function inRegistryFixture(fn) {
+    const before = cwd()
+    chdir(registryFixture().dir)
+    try { return await fn(registryFixture()) } finally { chdir(before) }
 }
 
 /** Run a predicate with the rank fixture as the working directory, so the libraries read it. */
